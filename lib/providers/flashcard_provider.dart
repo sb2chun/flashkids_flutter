@@ -1,8 +1,12 @@
+import 'dart:math';
+
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+import '../constants/app_constants.dart';
 import '../models/flashcard_model.dart';
 import '../services/flashcard_service.dart';
 import '../services/tts_service.dart';
-import 'dart:math';
 
 final flashcardServiceProvider = Provider((_) => FlashcardService());
 final ttsServiceProvider = Provider((_) => TtsService());
@@ -11,157 +15,229 @@ final categoriesProvider = FutureProvider<List<FlashcardCategory>>((ref) {
   return ref.read(flashcardServiceProvider).fetchCategories();
 });
 
+/// 0~2세 메인에 노출하는 핵심 8개 카테고리(정해진 순서).
+final coreCategoriesProvider = Provider<List<FlashcardCategory>>((ref) {
+  final all = ref.watch(categoriesProvider).valueOrNull ?? const [];
+  return pickCoreCategories(all);
+});
+
+/// 전체 카테고리 중 핵심 8개만 골라 순서를 맞춘다.
+/// 아직 데이터가 없으면 이름표만 담은 빈 카테고리를 돌려줘 홈이 비지 않게 한다.
+List<FlashcardCategory> pickCoreCategories(List<FlashcardCategory> all) {
+  final byPath = {for (final c in all) c.path: c};
+  return [
+    for (final path in AppConstants.coreCategoryPaths)
+      byPath[path] ??
+          FlashcardCategory(
+            path: path,
+            korName: AppConstants.coreCategoryNames[path]?[0] ?? path,
+            engName: AppConstants.coreCategoryNames[path]?[1] ?? path,
+            items: const [],
+          ),
+  ];
+}
+
 class FlashcardState {
   final String language;
-  final Set<String> selectedCategories;
+
+  /// 현재 고른 카테고리 path
+  final String categoryPath;
   final bool isAutoPlay;
   final int intervalSeconds;
-  final bool isTtsEnabled;
   final bool hideWord;
   final bool isRandom;
+  final bool isTtsEnabled;
   final int currentIndex;
-  final List<FlashcardItem> shuffledItems;
+  final List<FlashcardItem> items;
+  final int quizOptionCount;
 
   const FlashcardState({
     this.language = 'kor',
-    this.selectedCategories = const {'통합'},
+    this.categoryPath = 'Animals',
     this.isAutoPlay = true,
-    this.intervalSeconds = 4,
-    this.isTtsEnabled = true,   // TTS on
-    this.hideWord = false,       // 단어 보임
-    this.isRandom = true,        // Shuffle on
+    this.intervalSeconds = 5,
+    this.hideWord = false,
+    this.isRandom = false,
+    this.isTtsEnabled = true,
     this.currentIndex = 0,
-    this.shuffledItems = const [],
+    this.items = const [],
+    this.quizOptionCount = 2,
   });
 
   FlashcardState copyWith({
     String? language,
-    Set<String>? selectedCategories,
+    String? categoryPath,
     bool? isAutoPlay,
     int? intervalSeconds,
-    bool? isTtsEnabled,
     bool? hideWord,
     bool? isRandom,
+    bool? isTtsEnabled,
     int? currentIndex,
-    List<FlashcardItem>? shuffledItems,
+    List<FlashcardItem>? items,
+    int? quizOptionCount,
   }) {
     return FlashcardState(
       language: language ?? this.language,
-      selectedCategories: selectedCategories ?? this.selectedCategories,
+      categoryPath: categoryPath ?? this.categoryPath,
       isAutoPlay: isAutoPlay ?? this.isAutoPlay,
       intervalSeconds: intervalSeconds ?? this.intervalSeconds,
-      isTtsEnabled: isTtsEnabled ?? this.isTtsEnabled,
       hideWord: hideWord ?? this.hideWord,
       isRandom: isRandom ?? this.isRandom,
+      isTtsEnabled: isTtsEnabled ?? this.isTtsEnabled,
       currentIndex: currentIndex ?? this.currentIndex,
-      shuffledItems: shuffledItems ?? this.shuffledItems,
+      items: items ?? this.items,
+      quizOptionCount: quizOptionCount ?? this.quizOptionCount,
     );
   }
+
+  bool get isKor => language == 'kor';
 }
 
 class FlashcardNotifier extends StateNotifier<FlashcardState> {
   FlashcardNotifier() : super(const FlashcardState());
 
-  void setLanguage(String lang) => state = state.copyWith(language: lang);
+  static const _prefsLang = 'fk_language';
+  static const _prefsAutoPlay = 'fk_autoplay';
+  static const _prefsInterval = 'fk_interval';
+  static const _prefsHideWord = 'fk_hide_word';
+  static const _prefsRandom = 'fk_random';
+  static const _prefsTts = 'fk_tts';
+  static const _prefsQuizOptions = 'fk_quiz_options';
 
-  // 카테고리 토글
-  // 전체 선택 → 모두 체크 / 전체 상태에서 전체 다시 누르면 → 유지(변화없음)
-  // 전체 상태에서 개별 누르면 → 해당만 해제, 나머지 유지
-  // 개별 모두 선택되면 → 통합 자동 체크
-  // 아무것도 없으면 → 전체로 복귀
-  void toggleCategory(String cat, List<FlashcardCategory> allCategories) {
-    final allPaths = allCategories.map((c) => c.path).toSet();
-    final isCurrentlyAll = state.selectedCategories.contains('통합');
-    Set<String> next;
+  bool _settingsLoaded = false;
 
-    if (cat == '통합') {
-      if (isCurrentlyAll) {
-        // 전체 상태에서 전체 다시 누르면 → 첫 카테고리만 선택
-        next = allPaths.isNotEmpty ? {allPaths.first} : {'통합', ...allPaths};
-      } else {
-        next = {'통합', ...allPaths};
-      }
-    } else {
-      final current = Set<String>.from(state.selectedCategories);
-
-      if (isCurrentlyAll) {
-        // 전체 상태에서 개별 누르면 → 해당만 해제, 나머지 유지
-        current.remove('통합');
-        current.addAll(allPaths);
-        current.remove(cat);
-      } else {
-        if (current.contains(cat)) {
-          current.remove(cat);
-          if (current.isEmpty) {
-            next = {'통합', ...allPaths};
-            final items = _buildItems(next, allCategories, state.isRandom);
-            state = state.copyWith(
-                selectedCategories: next, currentIndex: 0, shuffledItems: items);
-            return;
-          }
-        } else {
-          current.add(cat);
-          if (allPaths.every((p) => current.contains(p))) {
-            current.add('통합');
-          }
-        }
-      }
-      next = current;
+  /// 부모가 바꾼 설정을 앱 재시작 뒤에도 유지한다.
+  Future<void> loadSettings() async {
+    if (_settingsLoaded) return;
+    _settingsLoaded = true;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      state = state.copyWith(
+        language: prefs.getString(_prefsLang) ?? state.language,
+        isAutoPlay: prefs.getBool(_prefsAutoPlay) ?? state.isAutoPlay,
+        intervalSeconds: prefs.getInt(_prefsInterval) ?? state.intervalSeconds,
+        hideWord: prefs.getBool(_prefsHideWord) ?? state.hideWord,
+        isRandom: prefs.getBool(_prefsRandom) ?? state.isRandom,
+        isTtsEnabled: prefs.getBool(_prefsTts) ?? state.isTtsEnabled,
+        quizOptionCount:
+            prefs.getInt(_prefsQuizOptions) ?? state.quizOptionCount,
+      );
+    } catch (_) {
+      // 저장소를 쓸 수 없는 환경(테스트, 일부 웹 브라우저)에서는 기본값 유지.
     }
-
-    final items = _buildItems(next, allCategories, state.isRandom);
-    state = state.copyWith(
-        selectedCategories: next, currentIndex: 0, shuffledItems: items);
   }
 
-  void toggleAutoPlay() =>
-      state = state.copyWith(isAutoPlay: !state.isAutoPlay);
-  void setInterval(int sec) => state = state.copyWith(intervalSeconds: sec);
-  void toggleTts() => state = state.copyWith(isTtsEnabled: !state.isTtsEnabled);
-  void toggleHideWord() => state = state.copyWith(hideWord: !state.hideWord);
+  Future<void> _persist(String key, Object value) async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      if (value is String) await prefs.setString(key, value);
+      if (value is bool) await prefs.setBool(key, value);
+      if (value is int) await prefs.setInt(key, value);
+    } catch (_) {
+      // 저장 실패는 화면 동작에 영향을 주지 않는다.
+    }
+  }
+
+  void setLanguage(String lang) {
+    state = state.copyWith(language: lang);
+    _persist(_prefsLang, lang);
+  }
+
+  void toggleLanguage() => setLanguage(state.isKor ? 'eng' : 'kor');
+
+  /// 카테고리 하나를 고른다(핵심 8개 칩).
+  void selectCategory(String path, List<FlashcardCategory> allCategories) {
+    state = state.copyWith(
+      categoryPath: path,
+      items: _maybeShuffle(_itemsFor(path, allCategories)),
+      currentIndex: 0,
+    );
+  }
+
+  /// 카드 화면 진입 시 현재 카테고리 카드 목록을 준비한다.
+  void ensureItems(List<FlashcardCategory> allCategories) {
+    if (state.items.isNotEmpty) return;
+    state = state.copyWith(
+      items: _maybeShuffle(_itemsFor(state.categoryPath, allCategories)),
+      currentIndex: 0,
+    );
+  }
+
+  void toggleAutoPlay() {
+    state = state.copyWith(isAutoPlay: !state.isAutoPlay);
+    _persist(_prefsAutoPlay, state.isAutoPlay);
+  }
+
+  void setInterval(int sec) {
+    state = state.copyWith(intervalSeconds: sec);
+    _persist(_prefsInterval, sec);
+  }
+
+  void toggleHideWord() {
+    state = state.copyWith(hideWord: !state.hideWord);
+    _persist(_prefsHideWord, state.hideWord);
+  }
+
+  void toggleTts() {
+    state = state.copyWith(isTtsEnabled: !state.isTtsEnabled);
+    _persist(_prefsTts, state.isTtsEnabled);
+  }
 
   void toggleRandom(List<FlashcardCategory> allCategories) {
-    final newRandom = !state.isRandom;
-    final items = _buildItems(state.selectedCategories, allCategories, newRandom);
-    state = state.copyWith(isRandom: newRandom, currentIndex: 0, shuffledItems: items);
+    final next = !state.isRandom;
+    state = state.copyWith(
+      isRandom: next,
+      items: _maybeShuffle(
+        _itemsFor(state.categoryPath, allCategories),
+        force: next,
+      ),
+      currentIndex: 0,
+    );
+    _persist(_prefsRandom, next);
+  }
+
+  void setQuizOptionCount(int count) {
+    state = state.copyWith(quizOptionCount: count);
+    _persist(_prefsQuizOptions, count);
   }
 
   void setIndex(int index) => state = state.copyWith(currentIndex: index);
 
-  // 초기 로드 - 항상 전체(통합)로 시작
-  void initItems(List<FlashcardCategory> allCategories) {
-    if (state.shuffledItems.isEmpty) {
-      final allPaths = allCategories.map((c) => c.path).toSet();
-      final initialCategories = {'통합', ...allPaths};
-      final items = _buildItems(initialCategories, allCategories, state.isRandom);
-      state = state.copyWith(
-          selectedCategories: initialCategories, shuffledItems: items);
-    }
+  void next() {
+    if (state.items.isEmpty) return;
+    state = state.copyWith(
+      currentIndex: (state.currentIndex + 1) % state.items.length,
+    );
   }
 
-  List<FlashcardItem> _buildItems(
-      Set<String> selectedCategories,
-      List<FlashcardCategory> allCategories,
-      bool isRandom) {
-    List<FlashcardItem> items;
-    if (selectedCategories.contains('통합')) {
-      items = allCategories.expand((c) => c.items).toList();
-    } else {
-      items = allCategories
-          .where((c) => selectedCategories.contains(c.path))
-          .expand((c) => c.items)
-          .toList();
+  void previous() {
+    if (state.items.isEmpty) return;
+    state = state.copyWith(
+      currentIndex:
+          (state.currentIndex - 1 + state.items.length) % state.items.length,
+    );
+  }
+
+  List<FlashcardItem> _itemsFor(
+    String path,
+    List<FlashcardCategory> allCategories,
+  ) {
+    for (final c in allCategories) {
+      if (c.path == path) return c.items;
     }
-    if (isRandom) {
-      final list = [...items];
-      list.shuffle(Random());
-      return list;
-    }
-    return items;
+    return const [];
+  }
+
+  List<FlashcardItem> _maybeShuffle(List<FlashcardItem> items,
+      {bool force = false}) {
+    if (!state.isRandom && !force) return items;
+    final list = [...items];
+    list.shuffle(Random());
+    return list;
   }
 }
 
 final flashcardNotifierProvider =
-StateNotifierProvider<FlashcardNotifier, FlashcardState>(
-      (_) => FlashcardNotifier(),
+    StateNotifierProvider<FlashcardNotifier, FlashcardState>(
+  (_) => FlashcardNotifier(),
 );

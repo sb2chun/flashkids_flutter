@@ -1,13 +1,19 @@
-import 'dart:math';
-import 'package:cached_network_image/cached_network_image.dart';
-import 'package:flutter/material.dart';
+import 'dart:async';
+import 'dart:math' as math;
+
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:go_router/go_router.dart';
+
 import '../models/flashcard_model.dart';
 import '../providers/flashcard_provider.dart';
+import '../services/quiz_builder.dart';
+import '../services/tts_service.dart';
+import '../theme/board_theme.dart';
+import '../widgets/board_widgets.dart';
+import '../widgets/photo_image.dart';
 
-// 퀴즈 단계
-enum QuizPhase { setup, playing, result }
-
+/// 그림 찾기: 큰 실사 그림 2장(설정으로 3장) 중 소리를 듣고 고른다.
 class QuizScreen extends ConsumerStatefulWidget {
   const QuizScreen({super.key});
 
@@ -17,311 +23,617 @@ class QuizScreen extends ConsumerStatefulWidget {
 
 class _QuizScreenState extends ConsumerState<QuizScreen>
     with SingleTickerProviderStateMixin {
-  QuizPhase _phase = QuizPhase.setup;
+  static const int _questionCount = 10;
 
-  // 설정
-  String _selectedCategory = '전체';
-  int _totalQuestions = 10;
+  late final AnimationController _shake;
+  late final TtsService _tts = ref.read(ttsServiceProvider);
+  Timer? _nextTimer;
 
-  // 진행
-  int _currentQ = 0;
-  int _score = 0;
-  int? _selectedAnswer;
-  bool _answered = false;
-  bool _isCorrect = false;
-  List<FlashcardItem> _pool = [];
-  List<FlashcardItem> _questionItems = [];
-  List<String> _options = [];
-
-  late AnimationController _resultController;
-  late Animation<double> _resultScale;
-  late Animation<double> _resultFade;
+  List<QuizQuestion> _questions = const [];
+  int _index = 0;
+  int _correct = 0;
+  int? _selectedOption;
+  int? _wrongOption;
+  bool _answeredCorrectly = false;
+  bool _finished = false;
+  bool _built = false;
 
   @override
   void initState() {
     super.initState();
-    _resultController = AnimationController(
-        vsync: this, duration: const Duration(milliseconds: 450));
-    _resultScale = Tween<double>(begin: 0.4, end: 1.0).animate(
-        CurvedAnimation(parent: _resultController, curve: Curves.elasticOut));
-    _resultFade =
-        CurvedAnimation(parent: _resultController, curve: Curves.easeIn);
+    _shake = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 420),
+    );
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      final categories = ref.read(categoriesProvider).valueOrNull ?? const [];
+      if (categories.isNotEmpty) _start(categories);
+    });
   }
 
   @override
   void dispose() {
-    _resultController.dispose();
+    _nextTimer?.cancel();
+    _shake.dispose();
+    _tts.stop();
     super.dispose();
   }
 
-  void _startQuiz(List<FlashcardCategory> categories) {
-    List<FlashcardItem> pool;
-    if (_selectedCategory == '전체') {
-      pool = categories.expand((c) => c.items).toList();
-    } else {
-      pool = categories
-          .where((c) => c.korName == _selectedCategory || c.engName == _selectedCategory)
-          .expand((c) => c.items)
-          .toList();
+  FlashcardState get _state => ref.read(flashcardNotifierProvider);
+
+  void _start(List<FlashcardCategory> categories) {
+    final optionCount = ref.read(flashcardNotifierProvider).quizOptionCount;
+    final questions = buildQuiz(
+      categories: pickCoreCategories(categories),
+      optionCount: optionCount,
+      questionCount: _questionCount,
+    );
+    setState(() {
+      _questions = questions;
+      _index = 0;
+      _correct = 0;
+      _selectedOption = null;
+      _wrongOption = null;
+      _answeredCorrectly = false;
+      _finished = questions.isEmpty;
+      _built = true;
+    });
+    if (questions.isNotEmpty) _speakPrompt();
+  }
+
+  void _restart() {
+    final categories = ref.read(categoriesProvider).valueOrNull ?? const [];
+    _start(categories);
+  }
+
+  void _speakPrompt() {
+    if (_questions.isEmpty) return;
+    final item = _questions[_index].answer;
+    final language = _state.language;
+    try {
+      _tts.speak(quizPrompt(item, language), language);
+    } catch (_) {
+      // 소리를 낼 수 없는 환경에서도 문제는 계속 진행된다.
     }
-    pool.shuffle(Random());
-    final count = min(_totalQuestions, pool.length);
-    setState(() {
-      _pool = pool;
-      _questionItems = pool.take(count).toList();
-      _totalQuestions = count;
-      _currentQ = 0;
-      _score = 0;
-      _phase = QuizPhase.playing;
-    });
-    _buildQuestion();
   }
 
-  void _buildQuestion() {
-    if (_currentQ >= _questionItems.length) return;
-    final correct = _questionItems[_currentQ];
-    final wrongItems = [..._pool]..remove(correct);
-    wrongItems.shuffle(Random());
-    final wrongs = wrongItems.take(3).map((e) => e.wordFor(_language)).toList();
-    _options = [...wrongs, correct.wordFor(_language)]..shuffle(Random());
-    _selectedAnswer = null;
-    _answered = false;
-    _isCorrect = false;
-    _resultController.reset();
-  }
+  void _tapOption(int optionIndex) {
+    if (_selectedOption != null) return;
+    final question = _questions[_index];
+    final tapped = question.options[optionIndex];
+    final isCorrect = tapped.korWord == question.answer.korWord;
 
-  String get _language =>
-      ref.read(flashcardNotifierProvider).language;
-
-  void _answer(int idx) {
-    if (_answered) return;
-    final correct = _questionItems[_currentQ];
-    final isCorrect = _options[idx] == correct.wordFor(_language);
-    setState(() {
-      _selectedAnswer = idx;
-      _answered = true;
-      _isCorrect = isCorrect;
-      if (isCorrect) _score++;
-    });
-    _resultController.forward();
-  }
-
-  void _nextQuestion() {
-    if (_currentQ + 1 >= _questionItems.length) {
-      setState(() => _phase = QuizPhase.result);
+    if (isCorrect) {
+      setState(() {
+        _selectedOption = optionIndex;
+        _answeredCorrectly = true;
+        _correct += 1;
+      });
+      final language = _state.language;
+      try {
+        _tts.speak(
+          language == 'kor' ? '정답이야! 잘했어' : 'Yes! Well done',
+          language,
+        );
+      } catch (_) {}
+      _nextTimer?.cancel();
+      _nextTimer = Timer(const Duration(milliseconds: 1300), () {
+        if (!mounted) return;
+        _goNext();
+      });
     } else {
       setState(() {
-        _currentQ++;
-        _buildQuestion();
+        _wrongOption = optionIndex;
+      });
+      _shake.forward(from: 0);
+      _nextTimer?.cancel();
+      _nextTimer = Timer(const Duration(milliseconds: 900), () {
+        if (mounted) setState(() => _wrongOption = null);
       });
     }
   }
 
+  void _goNext() {
+    if (_index + 1 >= _questions.length) {
+      setState(() => _finished = true);
+      return;
+    }
+    setState(() {
+      _index += 1;
+      _selectedOption = null;
+      _wrongOption = null;
+      _answeredCorrectly = false;
+    });
+    _speakPrompt();
+  }
+
+  void _openOptionSettings() {
+    showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: Colors.transparent,
+      builder: (_) => const _QuizSettingsSheet(),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
-    final categoriesAsync = ref.watch(categoriesProvider);
     final state = ref.watch(flashcardNotifierProvider);
-    final notifier = ref.read(flashcardNotifierProvider.notifier);
-    final isKor = state.language == 'kor';
+    final isKor = state.isKor;
+    final categoriesAsync = ref.watch(categoriesProvider);
+
+    ref.listen(categoriesProvider, (previous, next) {
+      final data = next.valueOrNull;
+      if (data == null) return;
+      if (!_built) _start(data);
+    });
 
     return Scaffold(
-      backgroundColor: const Color(0xFFF0F4FF),
-      appBar: AppBar(
-        backgroundColor: Colors.white,
-        elevation: 1,
-        leading: BackButton(onPressed: () => Navigator.pop(context)),
-        title: Text(
-          isKor ? '퀴즈 게임' : 'Quiz Game',
-          style: const TextStyle(
-              color: Color(0xFF6C63FF), fontWeight: FontWeight.bold),
+      backgroundColor: BoardColors.paper,
+      body: SafeArea(
+        bottom: false,
+        child: categoriesAsync.when(
+          loading: () => _QuizLoading(isKor: isKor),
+          error: (_, __) => _QuizError(isKor: isKor),
+          data: (categories) {
+            if (!_built) {
+              WidgetsBinding.instance.addPostFrameCallback((_) {
+                if (mounted && !_built) _start(categories);
+              });
+              return _QuizLoading(isKor: isKor);
+            }
+            if (!_finished && _questions.isEmpty) {
+              return _QuizError(isKor: isKor);
+            }
+            return Column(
+              children: [
+                _TopBar(
+                  isKor: isKor,
+                  index: _index,
+                  total: _questions.length,
+                  onBack: () => context.pop(),
+                  onSettings: _openOptionSettings,
+                ),
+                Expanded(
+                  child: _finished
+                      ? _ResultView(
+                          isKor: isKor,
+                          correct: _correct,
+                          total: _questions.length,
+                          onRetry: _restart,
+                          onHome: () => context.go('/'),
+                        )
+                      : _buildPlaying(isKor),
+                ),
+              ],
+            );
+          },
         ),
-        actions: [
-          TextButton(
-            onPressed: () {
-              notifier.setLanguage(isKor ? 'eng' : 'kor');
-              if (_phase == QuizPhase.playing) {
-                setState(() => _buildQuestion());
-              }
-            },
-            child: Text(isKor ? '한글' : 'English',
-                style: TextStyle(
-                    color: isKor ? Colors.orange : Colors.red,
-                    fontWeight: FontWeight.bold)),
+      ),
+    );
+  }
+
+  Widget _buildPlaying(bool isKor) {
+    final question = _questions[_index];
+    final prompt = quizPrompt(question.answer, _state.language);
+
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 6, 16, 14),
+      child: Column(
+        children: [
+          _PromptRow(
+            prompt: prompt,
+            isKor: isKor,
+            onReplay: _speakPrompt,
+          ),
+          const SizedBox(height: 10),
+          Expanded(
+            child: AnimatedBuilder(
+              animation: _shake,
+              builder: (context, _) {
+                final t = _shake.value;
+                return Column(
+                  children: [
+                    for (var i = 0; i < question.options.length; i++) ...[
+                      if (i > 0) const SizedBox(height: 10),
+                      Expanded(
+                        child: _PictureOption(
+                          item: question.options[i],
+                          language: _state.language,
+                          selected: _selectedOption == i,
+                          isWrong: _wrongOption == i,
+                          shimmer: _answeredCorrectly && _selectedOption == i,
+                          shakeOffset: _wrongOption == i
+                              ? math.sin(t * math.pi * 6) * 9 * (1 - t)
+                              : 0,
+                          onTap: () => _tapOption(i),
+                        ),
+                      ),
+                    ],
+                  ],
+                );
+              },
+            ),
+          ),
+          const SizedBox(height: 8),
+          SizedBox(
+            height: 44,
+            child: Row(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: List.generate(_questions.length, (i) {
+                final done = i < _index;
+                final current = i == _index;
+                return AnimatedContainer(
+                  duration: const Duration(milliseconds: 200),
+                  margin: const EdgeInsets.symmetric(horizontal: 2.5),
+                  width: current ? 18 : 7,
+                  height: 7,
+                  decoration: BoxDecoration(
+                    color: current
+                        ? BoardColors.orange
+                        : (done
+                            ? BoardColors.orange.withValues(alpha: 0.35)
+                            : BoardColors.line),
+                    borderRadius: BorderRadius.circular(99),
+                  ),
+                );
+              }),
+            ),
           ),
         ],
       ),
-      body: categoriesAsync.when(
-        loading: () => const Center(child: CircularProgressIndicator()),
-        error: (e, _) => Center(child: Text('오류: $e')),
-        data: (categories) {
-          if (_phase == QuizPhase.setup) {
-            return _buildSetup(categories, isKor);
-          } else if (_phase == QuizPhase.result) {
-            return _buildResult(isKor, categories);
-          } else {
-            return _buildPlaying(isKor);
-          }
+    );
+  }
+}
+
+class _TopBar extends StatelessWidget {
+  final bool isKor;
+  final int index;
+  final int total;
+  final VoidCallback onBack;
+  final VoidCallback onSettings;
+
+  const _TopBar({
+    required this.isKor,
+    required this.index,
+    required this.total,
+    required this.onBack,
+    required this.onSettings,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(14, 6, 14, 4),
+      child: Row(
+        children: [
+          CircleButton(
+            icon: Icons.arrow_back_rounded,
+            tooltip: isKor ? '뒤로' : 'Back',
+            onTap: onBack,
+          ),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(isKor ? '그림 찾기' : 'Find the Picture', style: BoardText.h2),
+                Text(
+                  isKor
+                      ? '${index + 1} / $total 문제'
+                      : 'Question ${index + 1} of $total',
+                  style: BoardText.caption,
+                ),
+              ],
+            ),
+          ),
+          Container(
+            width: 52,
+            height: 8,
+            margin: const EdgeInsets.only(right: 4),
+            decoration: BoxDecoration(
+              color: BoardColors.line,
+              borderRadius: BorderRadius.circular(99),
+            ),
+            child: FractionallySizedBox(
+              alignment: Alignment.centerLeft,
+              widthFactor:
+                  total == 0 ? 0 : ((index + 1) / total).clamp(0.0, 1.0),
+              child: DecoratedBox(
+                decoration: BoxDecoration(
+                  color: BoardColors.orange,
+                  borderRadius: BorderRadius.circular(99),
+                ),
+              ),
+            ),
+          ),
+          const SizedBox(width: 8),
+          CircleButton(
+            icon: Icons.tune_rounded,
+            tooltip: isKor ? '부모 설정' : 'Parent settings',
+            onTap: onSettings,
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _PromptRow extends StatelessWidget {
+  final String prompt;
+  final bool isKor;
+  final VoidCallback onReplay;
+
+  const _PromptRow({
+    required this.prompt,
+    required this.isKor,
+    required this.onReplay,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Row(
+      children: [
+        Expanded(
+          child: Text(
+            prompt,
+            style: BoardText.h2.copyWith(fontSize: 20),
+            maxLines: 2,
+          ),
+        ),
+        const SizedBox(width: 8),
+        GestureDetector(
+          onTap: onReplay,
+          behavior: HitTestBehavior.opaque,
+          child: Container(
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+            decoration: BoxDecoration(
+              color: BoardColors.apricot,
+              borderRadius: BorderRadius.circular(999),
+            ),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                const Icon(Icons.volume_up_rounded,
+                    size: 17, color: BoardColors.orangeDeep),
+                const SizedBox(width: 5),
+                Text(
+                  isKor ? '다시 듣기' : 'Replay',
+                  style: const TextStyle(
+                      fontSize: 12.5, color: BoardColors.orangeDeep),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+class _PictureOption extends StatelessWidget {
+  final FlashcardItem item;
+  final String language;
+  final bool selected;
+  final bool isWrong;
+  final bool shimmer;
+  final double shakeOffset;
+  final VoidCallback onTap;
+
+  const _PictureOption({
+    required this.item,
+    required this.language,
+    required this.selected,
+    required this.isWrong,
+    required this.shimmer,
+    required this.shakeOffset,
+    required this.onTap,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final borderColor = selected
+        ? BoardColors.orange
+        : (isWrong ? BoardColors.red : BoardColors.line);
+    return Transform.translate(
+      offset: Offset(shakeOffset, 0),
+      child: GestureDetector(
+        onTap: onTap,
+        behavior: HitTestBehavior.opaque,
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 180),
+          decoration: BoxDecoration(
+            color: BoardColors.card,
+            borderRadius: BorderRadius.circular(28),
+            border: Border.all(
+              color: borderColor,
+              width: selected || isWrong ? 4 : 2,
+            ),
+            boxShadow: [
+              BoxShadow(
+                color: BoardColors.ink.withValues(alpha: 0.05),
+                offset: const Offset(0, 4),
+              ),
+            ],
+          ),
+          clipBehavior: Clip.antiAlias,
+          child: Stack(
+            fit: StackFit.expand,
+            children: [
+              PhotoImage(url: item.image),
+              if (shimmer) const ColoredBox(color: Color(0x33FFFFFF)),
+              if (shimmer) const _SparkleBurst(),
+              if (selected)
+                Positioned(
+                  right: 12,
+                  top: 12,
+                  child: Container(
+                    width: 30,
+                    height: 30,
+                    decoration: const BoxDecoration(
+                      color: BoardColors.orange,
+                      shape: BoxShape.circle,
+                    ),
+                    child: const Icon(Icons.check_rounded,
+                        size: 20, color: Colors.white),
+                  ),
+                ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// 정답 순간 카드 위에 퍼지는 작은 반짝이들.
+class _SparkleBurst extends StatelessWidget {
+  const _SparkleBurst();
+
+  @override
+  Widget build(BuildContext context) {
+    return IgnorePointer(
+      child: TweenAnimationBuilder<double>(
+        tween: Tween(begin: 0, end: 1),
+        duration: const Duration(milliseconds: 700),
+        builder: (context, t, _) {
+          return CustomPaint(
+            painter: _SparklePainter(progress: t),
+            child: const SizedBox.expand(),
+          );
         },
       ),
     );
   }
+}
 
-  // ── 설정 화면 ──────────────────────────────
-  Widget _buildSetup(List<FlashcardCategory> categories, bool isKor) {
-    final categoryNames = [
-      if (isKor) '전체' else 'All',
-      ...categories.map((c) => isKor ? c.korName : c.engName),
-    ];
-    if (_selectedCategory == '전체' && !isKor) _selectedCategory = 'All';
-    if (_selectedCategory == 'All' && isKor) _selectedCategory = '전체';
+class _SparklePainter extends CustomPainter {
+  final double progress;
 
-    return SingleChildScrollView(
-      padding: const EdgeInsets.all(24),
+  _SparklePainter({required this.progress});
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final rng = math.Random(7);
+    final center = Offset(size.width / 2, size.height / 2);
+    for (var i = 0; i < 12; i++) {
+      final angle = rng.nextDouble() * math.pi * 2;
+      final distance =
+          (0.15 + rng.nextDouble() * 0.35) * size.shortestSide * progress;
+      final p = center +
+          Offset(math.cos(angle) * distance, math.sin(angle) * distance);
+      final r = (3 + rng.nextDouble() * 4) * (1 - progress * 0.6);
+      final paint = Paint()
+        ..color = (i.isEven ? BoardColors.yellow : Colors.white)
+            .withValues(alpha: (1 - progress).clamp(0, 1));
+      canvas.drawCircle(p, r, paint);
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant _SparklePainter oldDelegate) =>
+      oldDelegate.progress != progress;
+}
+
+class _ResultView extends StatelessWidget {
+  final bool isKor;
+  final int correct;
+  final int total;
+  final VoidCallback onRetry;
+  final VoidCallback onHome;
+
+  const _ResultView({
+    required this.isKor,
+    required this.correct,
+    required this.total,
+    required this.onRetry,
+    required this.onHome,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final ratio = total == 0 ? 0.0 : correct / total;
+    final message = ratio >= 0.8
+        ? (isKor ? '정말 잘했어요!' : 'Amazing job!')
+        : ratio >= 0.5
+            ? (isKor ? '잘하고 있어요!' : 'Nice work!')
+            : (isKor ? '한 번 더 해 볼까요?' : 'Let\'s try again!');
+
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(24, 8, 24, 20),
       child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisAlignment: MainAxisAlignment.center,
         children: [
-          // 캐릭터
-          Center(
-            child: Image.asset('assets/images/bear_character.png',
-                width: 120,
-                errorBuilder: (_, __, ___) =>
-                const Text('🐻', style: TextStyle(fontSize: 72))),
-          ),
-          const SizedBox(height: 8),
-          Center(
-            child: Text(
-              isKor ? '퀴즈를 시작해볼까요?' : 'Ready for a quiz?',
-              style: const TextStyle(
-                  fontSize: 20,
-                  fontWeight: FontWeight.bold,
-                  color: Color(0xFF1E293B)),
+          Container(
+            width: 150,
+            height: 150,
+            decoration: const BoxDecoration(
+              color: BoardColors.apricot,
+              shape: BoxShape.circle,
+            ),
+            padding: const EdgeInsets.all(6),
+            child: Image.asset(
+              'assets/images/bear_character.png',
+              fit: BoxFit.contain,
+              errorBuilder: (_, __, ___) =>
+                  const Icon(Icons.pets, size: 60, color: BoardColors.orange),
             ),
           ),
-          const SizedBox(height: 32),
-
-          // 카테고리 선택
-          Text(isKor ? '카테고리 선택' : 'Select Category',
-              style: const TextStyle(
-                  fontSize: 15,
-                  fontWeight: FontWeight.bold,
-                  color: Color(0xFF475569))),
-          const SizedBox(height: 12),
-          Wrap(
-            spacing: 8,
-            runSpacing: 8,
-            children: categoryNames.map((name) {
-              final selected = _selectedCategory == name ||
-                  (_selectedCategory == '전체' && name == 'All') ||
-                  (_selectedCategory == 'All' && name == '전체');
-              return GestureDetector(
-                onTap: () => setState(() => _selectedCategory = name),
-                child: AnimatedContainer(
-                  duration: const Duration(milliseconds: 200),
-                  padding: const EdgeInsets.symmetric(
-                      horizontal: 16, vertical: 10),
-                  decoration: BoxDecoration(
-                    color: selected
-                        ? const Color(0xFF6C63FF)
-                        : Colors.white,
-                    borderRadius: BorderRadius.circular(12),
-                    boxShadow: [
-                      BoxShadow(
-                          color: Colors.black.withOpacity(0.06),
-                          blurRadius: 6,
-                          offset: const Offset(0, 2))
-                    ],
-                  ),
-                  child: Text(name,
-                      style: TextStyle(
-                          color: selected ? Colors.white : const Color(0xFF475569),
-                          fontWeight: FontWeight.bold,
-                          fontSize: 13)),
-                ),
-              );
-            }).toList(),
+          const SizedBox(height: 18),
+          Text(message, style: BoardText.h1),
+          const SizedBox(height: 6),
+          Text(
+            isKor ? '$total문제 중 $correct개를 찾았어요' : 'Found $correct of $total',
+            style: BoardText.body,
           ),
-          const SizedBox(height: 28),
-
-          // 문제 수 선택
-          Text(isKor ? '문제 수' : 'Number of Questions',
-              style: const TextStyle(
-                  fontSize: 15,
-                  fontWeight: FontWeight.bold,
-                  color: Color(0xFF475569))),
-          const SizedBox(height: 12),
+          const SizedBox(height: 14),
           Row(
-            children: [10, 20, 30].map((n) {
-              final selected = _totalQuestions == n;
-              return Expanded(
-                child: GestureDetector(
-                  onTap: () => setState(() => _totalQuestions = n),
-                  child: AnimatedContainer(
-                    duration: const Duration(milliseconds: 200),
-                    margin: const EdgeInsets.only(right: 8),
-                    padding: const EdgeInsets.symmetric(vertical: 14),
-                    decoration: BoxDecoration(
-                      color: selected
-                          ? const Color(0xFF6C63FF)
-                          : Colors.white,
-                      borderRadius: BorderRadius.circular(14),
-                      boxShadow: [
-                        BoxShadow(
-                            color: Colors.black.withOpacity(0.06),
-                            blurRadius: 6,
-                            offset: const Offset(0, 2))
-                      ],
-                    ),
-                    child: Column(
-                      children: [
-                        Text('$n',
-                            style: TextStyle(
-                                fontSize: 20,
-                                fontWeight: FontWeight.bold,
-                                color: selected
-                                    ? Colors.white
-                                    : const Color(0xFF1E293B))),
-                        Text(isKor ? '문제' : 'Q',
-                            style: TextStyle(
-                                fontSize: 12,
-                                color: selected
-                                    ? Colors.white70
-                                    : const Color(0xFF94A3B8))),
-                      ],
-                    ),
-                  ),
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: List.generate(5, (i) {
+              final filled = ratio >= (i + 1) / 5 - 0.001;
+              return Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 3),
+                child: Icon(
+                  filled ? Icons.star_rounded : Icons.star_outline_rounded,
+                  size: 32,
+                  color: filled ? BoardColors.yellow : BoardColors.line,
                 ),
               );
-            }).toList(),
+            }),
           ),
-          const SizedBox(height: 40),
-
-          // 시작 버튼
+          const SizedBox(height: 26),
           GestureDetector(
-            onTap: () {
-              final cats = ref.read(categoriesProvider).value ?? [];
-              _startQuiz(cats);
-            },
+            onTap: onRetry,
+            behavior: HitTestBehavior.opaque,
             child: Container(
               width: double.infinity,
-              padding: const EdgeInsets.symmetric(vertical: 18),
+              padding: const EdgeInsets.symmetric(vertical: 16),
               decoration: BoxDecoration(
-                gradient: const LinearGradient(
-                    colors: [Color(0xFF6C63FF), Color(0xFF06B6D4)]),
+                color: BoardColors.orange,
                 borderRadius: BorderRadius.circular(18),
-                boxShadow: [
+                boxShadow: const [
                   BoxShadow(
-                      color: const Color(0xFF6C63FF).withOpacity(0.4),
-                      blurRadius: 14,
-                      offset: const Offset(0, 5))
+                      color: BoardColors.orangeDeep, offset: Offset(0, 3)),
                 ],
               ),
               child: Text(
-                isKor ? '퀴즈 시작! 🚀' : 'Start Quiz! 🚀',
+                isKor ? '한 번 더' : 'Play again',
                 textAlign: TextAlign.center,
-                style: const TextStyle(
-                    color: Colors.white,
-                    fontSize: 18,
-                    fontWeight: FontWeight.bold),
+                style: const TextStyle(color: Colors.white, fontSize: 17),
+              ),
+            ),
+          ),
+          const SizedBox(height: 10),
+          GestureDetector(
+            onTap: onHome,
+            behavior: HitTestBehavior.opaque,
+            child: Container(
+              width: double.infinity,
+              padding: const EdgeInsets.symmetric(vertical: 15),
+              decoration: BoardTheme.surface(radius: 18),
+              child: Text(
+                isKor ? '홈으로' : 'Home',
+                textAlign: TextAlign.center,
+                style: BoardText.title,
               ),
             ),
           ),
@@ -329,380 +641,191 @@ class _QuizScreenState extends ConsumerState<QuizScreen>
       ),
     );
   }
+}
 
-  // ── 퀴즈 진행 화면 ─────────────────────────
-  Widget _buildPlaying(bool isKor) {
-    if (_questionItems.isEmpty) return const SizedBox();
-    final correct = _questionItems[_currentQ];
-    final progress = (_currentQ + 1) / _questionItems.length;
+class _QuizSettingsSheet extends ConsumerWidget {
+  const _QuizSettingsSheet();
 
-    return Stack(
-      children: [
-        Padding(
-          padding: const EdgeInsets.all(16),
-          child: Column(
-            children: [
-              // 프로그레스
-              Row(
-                children: [
-                  Expanded(
-                    child: ClipRRect(
-                      borderRadius: BorderRadius.circular(8),
-                      child: LinearProgressIndicator(
-                        value: progress,
-                        minHeight: 8,
-                        backgroundColor: Colors.white,
-                        valueColor: const AlwaysStoppedAnimation(
-                            Color(0xFF6C63FF)),
-                      ),
-                    ),
-                  ),
-                  const SizedBox(width: 12),
-                  Text(
-                    '${_currentQ + 1} / ${_questionItems.length}',
-                    style: const TextStyle(
-                        fontWeight: FontWeight.bold,
-                        color: Color(0xFF6C63FF),
-                        fontSize: 14),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 6),
-              // 점수
-              Align(
-                alignment: Alignment.centerRight,
-                child: Text(
-                  isKor ? '정답 $_score개' : '$_score correct',
-                  style: const TextStyle(
-                      fontSize: 12, color: Color(0xFF94A3B8)),
-                ),
-              ),
-              const SizedBox(height: 12),
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final state = ref.watch(flashcardNotifierProvider);
+    final notifier = ref.read(flashcardNotifierProvider.notifier);
+    final isKor = state.isKor;
 
-              // 이미지 카드
-              Expanded(
-                flex: 3,
-                child: Container(
-                  decoration: BoxDecoration(
-                    color: Colors.white,
-                    borderRadius: BorderRadius.circular(28),
-                    boxShadow: [
-                      BoxShadow(
-                          color: Colors.black.withOpacity(0.08),
-                          blurRadius: 20,
-                          offset: const Offset(0, 6))
-                    ],
-                  ),
-                  child: ClipRRect(
-                    borderRadius: BorderRadius.circular(28),
-                    child: CachedNetworkImage(
-                      imageUrl: correct.image,
-                      fit: BoxFit.contain,
-                      placeholder: (_, __) => const Center(
-                          child: CircularProgressIndicator()),
-                      errorWidget: (_, __, ___) =>
-                      const Icon(Icons.broken_image, size: 80),
-                    ),
-                  ),
-                ),
-              ),
-              const SizedBox(height: 16),
-              Text(
-                isKor ? '이 그림의 이름은?' : 'What is this?',
-                style: const TextStyle(
-                    fontSize: 18,
-                    fontWeight: FontWeight.bold,
-                    color: Color(0xFF1E293B)),
-              ),
-              const SizedBox(height: 14),
-
-              // 보기 버튼
-              Expanded(
-                flex: 2,
-                child: GridView.count(
-                  physics: const NeverScrollableScrollPhysics(),
-                  crossAxisCount: 2,
-                  crossAxisSpacing: 12,
-                  mainAxisSpacing: 12,
-                  childAspectRatio: 2.4,
-                  children: List.generate(_options.length, (i) {
-                    Color bg = Colors.white;
-                    Color fg = const Color(0xFF1E293B);
-                    if (_answered) {
-                      if (_options[i] == correct.wordFor(_language)) {
-                        bg = const Color(0xFFDCFCE7);
-                        fg = const Color(0xFF16A34A);
-                      } else if (i == _selectedAnswer) {
-                        bg = const Color(0xFFFFE4E6);
-                        fg = const Color(0xFFDC2626);
-                      }
-                    }
-                    return GestureDetector(
-                      onTap: () => _answer(i),
-                      child: AnimatedContainer(
-                        duration: const Duration(milliseconds: 250),
-                        decoration: BoxDecoration(
-                          color: bg,
-                          borderRadius: BorderRadius.circular(14),
-                          boxShadow: [
-                            BoxShadow(
-                                color: Colors.black.withOpacity(0.06),
-                                blurRadius: 8,
-                                offset: const Offset(0, 3))
-                          ],
-                        ),
-                        child: Center(
-                          child: Text(_options[i],
-                              style: TextStyle(
-                                  fontSize: 16,
-                                  fontWeight: FontWeight.bold,
-                                  color: fg)),
-                        ),
-                      ),
-                    );
-                  }),
-                ),
-              ),
-
-              // 다음 버튼
-              if (_answered)
-                Padding(
-                  padding: const EdgeInsets.only(top: 12, bottom: 4),
-                  child: GestureDetector(
-                    onTap: _nextQuestion,
-                    child: Container(
-                      width: double.infinity,
-                      padding: const EdgeInsets.symmetric(vertical: 16),
-                      decoration: BoxDecoration(
-                        gradient: const LinearGradient(
-                            colors: [Color(0xFF6C63FF), Color(0xFF06B6D4)]),
-                        borderRadius: BorderRadius.circular(16),
-                        boxShadow: [
-                          BoxShadow(
-                              color:
-                              const Color(0xFF6C63FF).withOpacity(0.35),
-                              blurRadius: 12,
-                              offset: const Offset(0, 4))
-                        ],
-                      ),
-                      child: Text(
-                        _currentQ + 1 >= _questionItems.length
-                            ? (isKor ? '결과 보기 🎉' : 'See Results 🎉')
-                            : (isKor ? '다음 문제 →' : 'Next →'),
-                        textAlign: TextAlign.center,
-                        style: const TextStyle(
-                            fontSize: 16,
-                            fontWeight: FontWeight.bold,
-                            color: Colors.white),
-                      ),
-                    ),
-                  ),
-                ),
-            ],
-          ),
-        ),
-
-        // 정답/오답 오버레이 (화면 중앙)
-        if (_answered)
-          Positioned.fill(
-            child: IgnorePointer(
-              child: Center(
-                child: FadeTransition(
-                  opacity: _resultFade,
-                  child: ScaleTransition(
-                    scale: _resultScale,
-                    child: Column(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Image.asset(
-                          _isCorrect
-                              ? 'assets/images/quiz_correct.png'
-                              : 'assets/images/quiz_incorrect.png',
-                          width: 160,
-                          errorBuilder: (_, __, ___) => Text(
-                            _isCorrect ? '⭕' : '❌',
-                            style: const TextStyle(fontSize: 90),
-                          ),
-                        ),
-                        const SizedBox(height: 10),
-                        Container(
-                          padding: const EdgeInsets.symmetric(
-                              horizontal: 24, vertical: 10),
-                          decoration: BoxDecoration(
-                            color: _isCorrect
-                                ? const Color(0xFF16A34A)
-                                : const Color(0xFFDC2626),
-                            borderRadius: BorderRadius.circular(24),
-                            boxShadow: [
-                              BoxShadow(
-                                color: (_isCorrect
-                                    ? const Color(0xFF16A34A)
-                                    : const Color(0xFFDC2626))
-                                    .withOpacity(0.4),
-                                blurRadius: 14,
-                                offset: const Offset(0, 4),
-                              )
-                            ],
-                          ),
-                          child: Text(
-                            _isCorrect
-                                ? (isKor ? '🎉 정답!' : '🎉 Correct!')
-                                : (isKor ? '😢 오답!' : '😢 Wrong!'),
-                            style: const TextStyle(
-                                color: Colors.white,
-                                fontSize: 20,
-                                fontWeight: FontWeight.bold),
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
+    return Container(
+      decoration: const BoxDecoration(
+        color: BoardColors.paper,
+        borderRadius: BorderRadius.vertical(top: Radius.circular(28)),
+      ),
+      padding: const EdgeInsets.fromLTRB(20, 10, 20, 22),
+      child: SafeArea(
+        top: false,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Center(
+              child: Container(
+                width: 44,
+                height: 4,
+                decoration: BoxDecoration(
+                  color: BoardColors.line,
+                  borderRadius: BorderRadius.circular(99),
                 ),
               ),
             ),
-          ),
-      ],
+            const SizedBox(height: 16),
+            Text(isKor ? '부모 설정' : 'Parent settings', style: BoardText.h2),
+            const SizedBox(height: 4),
+            Text(
+              isKor ? '그림을 몇 개 보여 줄까요?' : 'How many pictures to show?',
+              style: BoardText.caption,
+            ),
+            const SizedBox(height: 14),
+            Row(
+              children: [
+                for (final count in [2, 3])
+                  Expanded(
+                    child: GestureDetector(
+                      onTap: () => notifier.setQuizOptionCount(count),
+                      behavior: HitTestBehavior.opaque,
+                      child: AnimatedContainer(
+                        duration: const Duration(milliseconds: 180),
+                        margin: const EdgeInsets.only(right: 8),
+                        padding: const EdgeInsets.symmetric(vertical: 16),
+                        decoration: BoxDecoration(
+                          color: state.quizOptionCount == count
+                              ? BoardColors.orange
+                              : Colors.white,
+                          borderRadius: BorderRadius.circular(18),
+                          border: Border.all(
+                            color: state.quizOptionCount == count
+                                ? BoardColors.orange
+                                : BoardColors.line,
+                            width: 2,
+                          ),
+                        ),
+                        child: Text(
+                          isKor ? '$count장' : '$count',
+                          textAlign: TextAlign.center,
+                          style: TextStyle(
+                            fontSize: 20,
+                            color: state.quizOptionCount == count
+                                ? Colors.white
+                                : BoardColors.ink,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+            const SizedBox(height: 10),
+            Text(
+              isKor ? '바꾼 설정은 다음 문제부터 적용돼요' : 'Applies from the next round',
+              style:
+                  const TextStyle(fontSize: 11.5, color: BoardColors.inkFaint),
+            ),
+            const SizedBox(height: 16),
+            GestureDetector(
+              onTap: () => Navigator.of(context).pop(),
+              behavior: HitTestBehavior.opaque,
+              child: Container(
+                width: double.infinity,
+                padding: const EdgeInsets.symmetric(vertical: 14),
+                decoration: BoxDecoration(
+                  color: BoardColors.ink,
+                  borderRadius: BorderRadius.circular(16),
+                ),
+                child: Text(
+                  isKor ? '닫기' : 'Close',
+                  textAlign: TextAlign.center,
+                  style: const TextStyle(color: Colors.white, fontSize: 15),
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
     );
   }
+}
 
-  // ── 결과 화면 ──────────────────────────────
-  Widget _buildResult(bool isKor, List<FlashcardCategory> categories) {
-    final rate = (_score / _questionItems.length * 100).round();
+class _QuizLoading extends StatelessWidget {
+  final bool isKor;
 
-    // 비율별 이미지 (이미지 자체에 문구 포함)
-    final String resultImage;
-    final Color barColor;
-    if (rate >= 95) {
-      resultImage = 'assets/images/quiz_result_perfect.png';
-      barColor = const Color(0xFF60A5FA); // 파란색 (perfect 이미지 배경색)
-    } else if (rate >= 80) {
-      resultImage = 'assets/images/quiz_result_great.png';
-      barColor = const Color(0xFF4CAF50); // 초록색
-    } else if (rate >= 60) {
-      resultImage = 'assets/images/quiz_result_good.png';
-      barColor = const Color(0xFFFFB800); // 노란색
-    } else if (rate >= 40) {
-      resultImage = 'assets/images/quiz_result_normal.png';
-      barColor = const Color(0xFFFF8C42); // 주황색
-    } else {
-      resultImage = 'assets/images/quiz_result_bad.png';
-      barColor = const Color(0xFFFF6B9D); // 핑크색
-    }
+  const _QuizLoading({required this.isKor});
 
-    return Column(
-      children: [
-        // 결과 이미지 (꽉 차게)
-        Expanded(
-    child: Container(
-      color: Colors.white, // ✅ 여기 추가
-      width: double.infinity,
-          child: Image.asset(
-            resultImage,
-            fit: BoxFit.contain,
-            width: double.infinity,
-            errorBuilder: (_, __, ___) => Center(
-              child: Text(
-                rate >= 95 ? '🏆' : rate >= 80 ? '🌟' : rate >= 60 ? '😊' : rate >= 40 ? '🙂' : '💪',
-                style: const TextStyle(fontSize: 100),
-              ),
-            ),
+  @override
+  Widget build(BuildContext context) {
+    return Center(
+      child: Column(
+        mainAxisAlignment: MainAxisAlignment.center,
+        children: [
+          const SizedBox(
+            width: 26,
+            height: 26,
+            child: CircularProgressIndicator(
+              strokeWidth: 2.5,
+              color: BoardColors.orange,
             ),
           ),
-        ),
+          const SizedBox(height: 12),
+          Text(
+            isKor ? '그림을 준비하고 있어요' : 'Getting pictures ready',
+            style: BoardText.caption,
+          ),
+        ],
+      ),
+    );
+  }
+}
 
-        // 하단 버튼 영역
-        Container(
-          padding: const EdgeInsets.fromLTRB(24, 16, 24, 24),
-          decoration: BoxDecoration(
-            color: Colors.white,
-            borderRadius: const BorderRadius.vertical(top: Radius.circular(28)),
-            boxShadow: [
-              BoxShadow(
-                color: Colors.black.withOpacity(0.07),
-                blurRadius: 16,
-                offset: const Offset(0, -4),
-              )
-            ],
-          ),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              // 점수
-              Text(
-                '$_score / ${_questionItems.length}  ($rate%)',
-                style: TextStyle(
-                    fontSize: 18,
-                    fontWeight: FontWeight.bold,
-                    color: barColor),
-              ),
-              const SizedBox(height: 10),
-              // 정답률 바
-              ClipRRect(
-                borderRadius: BorderRadius.circular(8),
-                child: LinearProgressIndicator(
-                  value: _score / _questionItems.length,
-                  minHeight: 10,
-                  backgroundColor: const Color(0xFFF1F5F9),
-                  valueColor: AlwaysStoppedAnimation(barColor),
+class _QuizError extends StatelessWidget {
+  final bool isKor;
+
+  const _QuizError({required this.isKor});
+
+  @override
+  Widget build(BuildContext context) {
+    return Center(
+      child: Padding(
+        padding: const EdgeInsets.all(28),
+        child: Column(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            const Icon(Icons.cloud_off_rounded,
+                size: 40, color: BoardColors.inkFaint),
+            const SizedBox(height: 12),
+            Text(
+              isKor ? '그림을 불러오지 못했어요' : "Couldn't load pictures",
+              style: BoardText.title,
+            ),
+            const SizedBox(height: 4),
+            Text(
+              isKor ? '인터넷 연결을 확인해 주세요' : 'Check the connection',
+              style: BoardText.caption,
+            ),
+            const SizedBox(height: 16),
+            GestureDetector(
+              onTap: () => context.pop(),
+              behavior: HitTestBehavior.opaque,
+              child: Container(
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 20, vertical: 10),
+                decoration: BoxDecoration(
+                  color: BoardColors.ink,
+                  borderRadius: BorderRadius.circular(999),
+                ),
+                child: Text(
+                  isKor ? '돌아가기' : 'Back',
+                  style: const TextStyle(color: Colors.white, fontSize: 14),
                 ),
               ),
-              const SizedBox(height: 16),
-              // 다시하기
-              GestureDetector(
-                onTap: () => setState(() {
-                  _phase = QuizPhase.setup;
-                  _score = 0;
-                  _currentQ = 0;
-                }),
-                child: Container(
-                  width: double.infinity,
-                  padding: const EdgeInsets.symmetric(vertical: 16),
-                  decoration: BoxDecoration(
-                    gradient: const LinearGradient(
-                        colors: [Color(0xFF6C63FF), Color(0xFF06B6D4)]),
-                    borderRadius: BorderRadius.circular(16),
-                    boxShadow: [
-                      BoxShadow(
-                          color: const Color(0xFF6C63FF).withOpacity(0.35),
-                          blurRadius: 12,
-                          offset: const Offset(0, 4))
-                    ],
-                  ),
-                  child: Text(
-                    isKor ? '다시 도전하기 🔄' : 'Try Again 🔄',
-                    textAlign: TextAlign.center,
-                    style: const TextStyle(
-                        color: Colors.white,
-                        fontSize: 16,
-                        fontWeight: FontWeight.bold),
-                  ),
-                ),
-              ),
-              const SizedBox(height: 10),
-              // 홈으로
-              GestureDetector(
-                onTap: () => Navigator.pop(context),
-                child: Container(
-                  width: double.infinity,
-                  padding: const EdgeInsets.symmetric(vertical: 16),
-                  decoration: BoxDecoration(
-                    color: const Color(0xFFF1F5F9),
-                    borderRadius: BorderRadius.circular(16),
-                  ),
-                  child: Text(
-                    isKor ? '홈으로 돌아가기' : 'Back to Home',
-                    textAlign: TextAlign.center,
-                    style: const TextStyle(
-                        color: Color(0xFF475569),
-                        fontSize: 16,
-                        fontWeight: FontWeight.bold),
-                  ),
-                ),
-              ),
-            ],
-          ),
+            ),
+          ],
         ),
-      ],
+      ),
     );
   }
 }

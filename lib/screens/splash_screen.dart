@@ -1,5 +1,7 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:go_router/go_router.dart';
+
+import '../theme/board_theme.dart';
 
 class SplashScreen extends StatefulWidget {
   const SplashScreen({super.key});
@@ -19,16 +21,15 @@ class _SplashScreenState extends State<SplashScreen>
     super.initState();
     _controller = AnimationController(
       vsync: this,
-      duration: const Duration(milliseconds: 1200),
+      duration: const Duration(milliseconds: 900),
     );
     _fadeAnim = CurvedAnimation(parent: _controller, curve: Curves.easeIn);
-    _scaleAnim = Tween<double>(begin: 0.8, end: 1.0).animate(
+    _scaleAnim = Tween<double>(begin: 0.88, end: 1.0).animate(
       CurvedAnimation(parent: _controller, curve: Curves.easeOutBack),
     );
     _controller.forward();
 
-    // 2초 후 홈으로 이동
-    Future.delayed(const Duration(milliseconds: 2200), () {
+    Future.delayed(const Duration(milliseconds: 1700), () {
       if (mounted) context.go('/');
     });
   }
@@ -42,76 +43,52 @@ class _SplashScreenState extends State<SplashScreen>
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      body: Container(
-        decoration: const BoxDecoration(
-          gradient: LinearGradient(
-            begin: Alignment.topLeft,
-            end: Alignment.bottomRight,
-            colors: [Color(0xFFDBEAFE), Color(0xFFEDE9FE)],
-          ),
-        ),
-        child: Center(
-          child: FadeTransition(
-            opacity: _fadeAnim,
-            child: ScaleTransition(
-              scale: _scaleAnim,
-              child: Column(
-                mainAxisAlignment: MainAxisAlignment.center,
-                children: [
-                  // 아이콘
-                  // Container(
-                  //   width: 110,
-                  //   height: 110,
-                  //   decoration: BoxDecoration(
-                  //     color: Colors.white,
-                  //     borderRadius: BorderRadius.circular(28),
-                  //     boxShadow: [
-                  //       BoxShadow(
-                  //         color: Colors.blue.withOpacity(0.2),
-                  //         blurRadius: 24,
-                  //         offset: const Offset(0, 8),
-                  //       ),
-                  //     ],
-                  //   ),
-                  //   child: const Center(
-                  //     child: Text('🍼', style: TextStyle(fontSize: 56)),
-                  //   ),
-                  // ),
-                  Image.asset(
-                    'assets/images/flashscreen_image.jpg',
-                    width: 140,
-                    height: 140,
+      backgroundColor: BoardColors.paper,
+      body: Center(
+        child: FadeTransition(
+          opacity: _fadeAnim,
+          child: ScaleTransition(
+            scale: _scaleAnim,
+            child: Column(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                Container(
+                  width: 150,
+                  height: 150,
+                  decoration: const BoxDecoration(
+                    color: BoardColors.apricot,
+                    shape: BoxShape.circle,
+                  ),
+                  padding: const EdgeInsets.all(10),
+                  child: Image.asset(
+                    'assets/images/bear_character.png',
                     fit: BoxFit.contain,
                   ),
-                  const SizedBox(height: 28),
-                  const Text(
-                    'FlashKids',
-                    style: TextStyle(
-                      fontSize: 30,
-                      fontWeight: FontWeight.bold,
-                      color: Color(0xFF1D4ED8),
-                      letterSpacing: 0.5,
-                    ),
+                ),
+                const SizedBox(height: 26),
+                const Text(
+                  'FlashKids',
+                  style: TextStyle(
+                    fontSize: 32,
+                    color: BoardColors.ink,
+                    letterSpacing: 0.5,
                   ),
-                  const SizedBox(height: 8),
-                  const Text(
-                    '우리 아이 첫 번째 학습 친구',
-                    style: TextStyle(
-                      fontSize: 15,
-                      color: Color(0xFF6B7280),
-                    ),
+                ),
+                const SizedBox(height: 8),
+                const Text(
+                  '우리 아이 첫 번째 그림책',
+                  style: TextStyle(fontSize: 14, color: BoardColors.inkSoft),
+                ),
+                const SizedBox(height: 48),
+                const SizedBox(
+                  width: 26,
+                  height: 26,
+                  child: CircularProgressIndicator(
+                    strokeWidth: 2.5,
+                    color: BoardColors.orange,
                   ),
-                  const SizedBox(height: 60),
-                  const SizedBox(
-                    width: 28,
-                    height: 28,
-                    child: CircularProgressIndicator(
-                      strokeWidth: 2.5,
-                      color: Color(0xFF93C5FD),
-                    ),
-                  ),
-                ],
-              ),
+                ),
+              ],
             ),
           ),
         ),

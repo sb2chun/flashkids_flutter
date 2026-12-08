@@ -1,12 +1,18 @@
 import 'dart:async';
-import 'package:cached_network_image/cached_network_image.dart';
-import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
+
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:shared_preferences/shared_preferences.dart';
+import 'package:go_router/go_router.dart';
+
+import '../constants/app_constants.dart';
 import '../models/flashcard_model.dart';
 import '../providers/flashcard_provider.dart';
+import '../services/tts_service.dart';
+import '../theme/board_theme.dart';
+import '../widgets/board_widgets.dart';
+import '../widgets/photo_image.dart';
 
+/// 사물 카드: 실사 이미지가 카드의 70%를 채우고, 아래 30%에 초대형 단어 + 스피커 + 진행 바.
 class FlashcardScreen extends ConsumerStatefulWidget {
   const FlashcardScreen({super.key});
 
@@ -14,820 +20,617 @@ class FlashcardScreen extends ConsumerStatefulWidget {
   ConsumerState<FlashcardScreen> createState() => _FlashcardScreenState();
 }
 
-class _FlashcardScreenState extends ConsumerState<FlashcardScreen>
-    with WidgetsBindingObserver, SingleTickerProviderStateMixin {
-  Timer? _timer;
-  bool _isFullScreen = false;
-  static const int _preloadWindow = 5;
-
-  // Coach Mark
-  bool _showCoachMark = false;
-  int _coachStep = 0;
-
-  late AnimationController _cardController;
-  late Animation<double> _cardFade;
-
-  // Coach Mark 각 단계 정의
-  static const _coachSteps = [
-    {
-      'icon': Icons.swap_horiz,
-      'titleKor': '스와이프로 넘기기',
-      'titleEng': 'Swipe to Navigate',
-      'descKor': '이미지를 좌우로 스와이프하면\n카드를 넘길 수 있어요 👈👉',
-      'descEng': 'Swipe left or right on the image\nto navigate cards 👈👉',
-    },
-    {
-      'icon': Icons.category_outlined,
-      'titleKor': '카테고리 선택',
-      'titleEng': 'Select Category',
-      'descKor': '오른쪽 사이드바에서\n원하는 카테고리를 선택하세요 📂',
-      'descEng': 'Tap the sidebar on the right\nto select categories 📂',
-    },
-    {
-      'icon': Icons.volume_up_outlined,
-      'titleKor': 'TTS 발음 듣기',
-      'titleEng': 'Listen to Pronunciation',
-      'descKor': '상단 🔊 버튼을 누르면\n단어 발음을 들을 수 있어요 🎵',
-      'descEng': 'Tap 🔊 at the top\nto hear word pronunciation 🎵',
-    },
-    {
-      'icon': Icons.play_circle_outline,
-      'titleKor': '자동 재생',
-      'titleEng': 'Auto Play',
-      'descKor': '상단 ▶ 버튼으로 자동 재생!\n⏱ 버튼으로 속도 조절도 가능해요',
-      'descEng': 'Tap ▶ for auto play!\nUse ⏱ to adjust speed',
-    },
-    {
-      'icon': Icons.fullscreen,
-      'titleKor': '전체화면 모드',
-      'titleEng': 'Fullscreen Mode',
-      'descKor': '상단 ⛶ 버튼으로\n이미지를 크게 볼 수 있어요 🖼️',
-      'descEng': 'Tap ⛶ at the top\nfor fullscreen view 🖼️',
-    },
-  ];
+class _FlashcardScreenState extends ConsumerState<FlashcardScreen> {
+  late final TtsService _tts = ref.read(ttsServiceProvider);
+  Timer? _autoTimer;
+  Timer? _speakTimer;
+  bool _speaking = false;
+  int _lastSpokenIndex = -1;
 
   @override
   void initState() {
     super.initState();
-    WidgetsBinding.instance.addObserver(this);
-    _cardController = AnimationController(
-        vsync: this, duration: const Duration(milliseconds: 220));
-    _cardFade = CurvedAnimation(parent: _cardController, curve: Curves.easeIn);
-    _cardController.value = 1.0;
-    _checkCoachMark();
-  }
-
-  Future<void> _checkCoachMark() async {
-    final prefs = await SharedPreferences.getInstance();
-    final seen = prefs.getBool('flashcard_coach_seen') ?? false;
-    if (seen) return;
-    // 오늘 하루 보지 않기 체크
-    final hideUntil = prefs.getInt('flashcard_coach_hide_until') ?? 0;
-    if (hideUntil > DateTime.now().millisecondsSinceEpoch) return;
-    if (mounted) setState(() { _showCoachMark = true; _coachStep = 0; });
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      final notifier = ref.read(flashcardNotifierProvider.notifier);
+      notifier.loadSettings();
+      final categories = ref.read(categoriesProvider).valueOrNull ?? const [];
+      notifier.ensureItems(categories);
+      _speakCurrent();
+      _scheduleAuto();
+    });
   }
 
   @override
   void dispose() {
-    WidgetsBinding.instance.removeObserver(this);
-    _cardController.dispose();
-    _timer?.cancel();
-    ref.read(ttsServiceProvider).stop();
-    SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
+    _autoTimer?.cancel();
+    _speakTimer?.cancel();
+    _tts.stop();
     super.dispose();
   }
 
-  @override
-  void didChangeAppLifecycleState(AppLifecycleState lifecycle) {
+  FlashcardItem? get _currentItem {
     final state = ref.read(flashcardNotifierProvider);
-    if (lifecycle == AppLifecycleState.paused ||
-        lifecycle == AppLifecycleState.inactive ||
-        lifecycle == AppLifecycleState.detached) {
-      _timer?.cancel();
-      ref.read(ttsServiceProvider).stop();
-    } else if (lifecycle == AppLifecycleState.resumed) {
-      if (state.isAutoPlay) _resetTimer(state.shuffledItems, state);
+    if (state.items.isEmpty) return null;
+    final index = state.currentIndex.clamp(0, state.items.length - 1);
+    return state.items[index];
+  }
+
+  Future<void> _speakCurrent({bool force = false}) async {
+    final state = ref.read(flashcardNotifierProvider);
+    final item = _currentItem;
+    if (item == null) return;
+    if (!state.isTtsEnabled) return;
+    if (!force && _lastSpokenIndex == state.currentIndex) return;
+    _lastSpokenIndex = state.currentIndex;
+
+    setState(() => _speaking = true);
+    _speakTimer?.cancel();
+    _speakTimer = Timer(const Duration(milliseconds: 900), () {
+      if (mounted) setState(() => _speaking = false);
+    });
+
+    try {
+      await _tts.speak(
+        item.wordFor(state.language),
+        state.language,
+      );
+    } catch (_) {
+      // TTS를 쓸 수 없는 기기/브라우저에서는 조용히 넘어간다.
     }
   }
 
-  void _preloadImages(List<FlashcardItem> items, int currentIndex) {
-    final length = items.length;
-    if (length == 0) return;
-    for (int offset = -_preloadWindow; offset <= _preloadWindow; offset++) {
-      int idx = (currentIndex + offset) % length;
-      if (idx < 0) idx += length;
-      final url = items[idx].image;
-      if (url.isNotEmpty) precacheImage(CachedNetworkImageProvider(url), context);
-    }
-  }
-
-  void _resetTimer(List<FlashcardItem> items, FlashcardState state) {
-    _timer?.cancel();
-    if (!state.isAutoPlay || items.isEmpty) return;
-    _timer = Timer.periodic(Duration(seconds: state.intervalSeconds), (_) {
-      final s = ref.read(flashcardNotifierProvider);
-      _navigateTo((s.currentIndex + 1) % items.length, items, s);
-    });
-  }
-
-  void _navigateTo(int index, List<FlashcardItem> items, FlashcardState s) {
-    _cardController.reverse().then((_) {
-      ref.read(flashcardNotifierProvider.notifier).setIndex(index);
-      _preloadImages(items, index);
-      _cardController.forward();
-      if (s.isTtsEnabled) {
-        ref.read(ttsServiceProvider).speak(
-            items[index].wordFor(s.language), s.language);
-      }
-    });
-  }
-
-  void _toggleFullScreen() {
-    setState(() => _isFullScreen = !_isFullScreen);
-    SystemChrome.setEnabledSystemUIMode(
-      _isFullScreen ? SystemUiMode.immersiveSticky : SystemUiMode.edgeToEdge,
+  void _scheduleAuto() {
+    _autoTimer?.cancel();
+    final state = ref.read(flashcardNotifierProvider);
+    if (!state.isAutoPlay || state.items.length < 2) return;
+    _autoTimer = Timer.periodic(
+      Duration(seconds: state.intervalSeconds),
+      (_) {
+        if (!mounted) return;
+        ref.read(flashcardNotifierProvider.notifier).next();
+      },
     );
   }
 
-  void _showTimerPicker(BuildContext context, FlashcardState state,
-      FlashcardNotifier notifier, bool isKor) {
-    showModalBottomSheet(
+  void _goNext() {
+    ref.read(flashcardNotifierProvider.notifier).next();
+  }
+
+  void _goPrevious() {
+    ref.read(flashcardNotifierProvider.notifier).previous();
+  }
+
+  void _openParentSettings() {
+    showModalBottomSheet<void>(
       context: context,
       backgroundColor: Colors.transparent,
-      builder: (_) => Container(
-        decoration: const BoxDecoration(
-          color: Colors.white,
-          borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
-        ),
-        padding: const EdgeInsets.fromLTRB(24, 16, 24, 32),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Container(
-              width: 36, height: 4,
-              decoration: BoxDecoration(
-                color: Colors.grey.shade300,
-                borderRadius: BorderRadius.circular(2),
-              ),
-            ),
-            const SizedBox(height: 16),
-            Text(
-              isKor ? '자동 넘김 간격' : 'Auto-play Interval',
-              style: const TextStyle(
-                  fontSize: 16, fontWeight: FontWeight.bold,
-                  color: Color(0xFF1E293B)),
-            ),
-            const SizedBox(height: 16),
-            Wrap(
-              spacing: 10, runSpacing: 10,
-              children: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10].map((sec) {
-                final selected = state.intervalSeconds == sec;
-                return GestureDetector(
-                  onTap: () {
-                    notifier.setInterval(sec);
-                    Navigator.pop(context);
-                  },
-                  child: AnimatedContainer(
-                    duration: const Duration(milliseconds: 180),
-                    width: 56, height: 56,
-                    decoration: BoxDecoration(
-                      color: selected ? const Color(0xFF6C63FF) : const Color(0xFFF1F5F9),
-                      borderRadius: BorderRadius.circular(14),
-                      boxShadow: selected ? [BoxShadow(
-                          color: const Color(0xFF6C63FF).withOpacity(0.35),
-                          blurRadius: 8, offset: const Offset(0, 3))] : [],
-                    ),
-                    child: Column(
-                      mainAxisAlignment: MainAxisAlignment.center,
-                      children: [
-                        Text('$sec', style: TextStyle(
-                            fontSize: 18, fontWeight: FontWeight.bold,
-                            color: selected ? Colors.white : const Color(0xFF1E293B))),
-                        Text(isKor ? '초' : 's', style: TextStyle(
-                            fontSize: 10,
-                            color: selected ? Colors.white70 : const Color(0xFF94A3B8))),
-                      ],
-                    ),
-                  ),
-                );
-              }).toList(),
-            ),
-          ],
-        ),
-      ),
+      isScrollControlled: true,
+      builder: (_) => const _ParentSettingsSheet(),
     );
   }
 
   @override
   Widget build(BuildContext context) {
-    final categoriesAsync = ref.watch(categoriesProvider);
     final state = ref.watch(flashcardNotifierProvider);
     final notifier = ref.read(flashcardNotifierProvider.notifier);
-    final isKor = state.language == 'kor';
+    final isKor = state.isKor;
+    final categoriesAsync = ref.watch(categoriesProvider);
+    final core = ref.watch(coreCategoriesProvider);
 
-    return Stack(
-      children: [
-        Scaffold(
-          backgroundColor: Colors.white,
-          body: categoriesAsync.when(
-            loading: () => const Center(child: CircularProgressIndicator()),
-            error: (e, _) => Center(child: Text('오류: $e')),
-            data: (categories) {
-              WidgetsBinding.instance.addPostFrameCallback((_) {
-                notifier.initItems(categories);
-              });
+    ref.listen(categoriesProvider, (previous, next) {
+      final data = next.valueOrNull;
+      if (data == null) return;
+      if (prevOrNullEmpty(previous) || state.items.isEmpty) {
+        notifier.ensureItems(data);
+        _speakCurrent();
+      }
+    });
 
-              final items = state.shuffledItems;
-              if (items.isEmpty) return const Center(child: CircularProgressIndicator());
+    ref.listen<FlashcardState>(flashcardNotifierProvider, (previous, next) {
+      if (previous?.currentIndex != next.currentIndex) {
+        _speakCurrent();
+      }
+      if (previous?.isAutoPlay != next.isAutoPlay ||
+          previous?.intervalSeconds != next.intervalSeconds ||
+          previous?.isRandom != next.isRandom ||
+          previous?.categoryPath != next.categoryPath) {
+        _lastSpokenIndex = -1;
+        _scheduleAuto();
+      }
+    });
 
-              WidgetsBinding.instance.addPostFrameCallback((_) {
-                _resetTimer(items, state);
-                _preloadImages(items, state.currentIndex);
-              });
+    final item = _currentItem;
+    final total = state.items.length;
+    final index = total == 0 ? 0 : state.currentIndex.clamp(0, total - 1);
+    final category = _currentCategory(core, state.categoryPath, isKor);
 
-              final safeIndex = state.currentIndex % items.length;
-              final item = items[safeIndex];
-
-              if (_isFullScreen) {
-                return _buildFullScreen(items, safeIndex, item, state, notifier, isKor, categories);
-              }
-
-              return Column(
+    return Scaffold(
+      backgroundColor: BoardColors.paper,
+      body: SafeArea(
+        bottom: false,
+        child: Column(
+          children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(14, 6, 14, 8),
+              child: Row(
                 children: [
-                  _buildHeader(state, notifier, categories, isKor, items, safeIndex),
+                  CircleButton(
+                    icon: Icons.arrow_back_rounded,
+                    tooltip: isKor ? '뒤로' : 'Back',
+                    onTap: () => context.pop(),
+                  ),
+                  const SizedBox(width: 10),
                   Expanded(
-                    child: Row(
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        Expanded(child: _buildCardArea(items, safeIndex, item, state, notifier)),
-                        _CategorySidebar(categories: categories),
+                        Text(
+                          category,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: BoardText.h2,
+                        ),
+                        Text(
+                          total == 0
+                              ? (isKor ? '카드를 불러오는 중' : 'Loading cards')
+                              : (isKor
+                                  ? '${index + 1} / $total장'
+                                  : '${index + 1} / $total cards'),
+                          style: BoardText.caption,
+                        ),
                       ],
                     ),
                   ),
-                  _buildMinimalBottom(item, safeIndex, items.length, state),
-                ],
-              );
-            },
-          ),
-        ),
-
-        // Coach Mark
-        if (_showCoachMark)
-          Material(
-            color: Colors.transparent,
-            child: _buildCoachMark(isKor),
-          ),
-      ],
-    );
-  }
-
-  // ── 헤더 ──────────────────────────────────────
-  Widget _buildHeader(FlashcardState state, FlashcardNotifier notifier,
-      List<FlashcardCategory> categories, bool isKor,
-      List<FlashcardItem> items, int safeIndex) {
-    return Container(
-      decoration: const BoxDecoration(
-        gradient: LinearGradient(colors: [Color(0xFF6C63FF), Color(0xFF48B4E0)]),
-        borderRadius: BorderRadius.only(
-          bottomLeft: Radius.circular(18),
-          bottomRight: Radius.circular(18),
-        ),
-      ),
-      child: SafeArea(
-        bottom: false,
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-          child: Row(
-            children: [
-              _hdrIconBtn(Icons.arrow_back_ios, () => Navigator.pop(context), false, size: 18),
-              _langToggle(isKor, () => notifier.setLanguage(isKor ? 'eng' : 'kor')),
-              const Spacer(),
-              _hdrIconBtn(
-                  state.isTtsEnabled ? Icons.volume_up : Icons.volume_off,
-                  notifier.toggleTts, state.isTtsEnabled),
-              _hdrIconBtn(
-                  state.hideWord ? Icons.visibility_off : Icons.visibility,
-                  notifier.toggleHideWord, !state.hideWord),
-              _hdrIconBtn(
-                  Icons.shuffle,
-                      () => notifier.toggleRandom(categories), state.isRandom),
-              _timerBtn(state, notifier, isKor),
-              _hdrIconBtn(
-                  state.isAutoPlay ? Icons.pause_circle : Icons.play_circle,
-                  notifier.toggleAutoPlay, state.isAutoPlay),
-              _hdrIconBtn(Icons.fullscreen, _toggleFullScreen, false),
-              _hdrIconBtn(Icons.help_outline, () => setState(() {
-                _showCoachMark = true;
-                _coachStep = 0;
-              }), false),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
-
-  Widget _langToggle(bool isKor, VoidCallback onTap) {
-    return GestureDetector(
-      onTap: onTap,
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-        decoration: BoxDecoration(
-          color: Colors.white.withOpacity(0.2),
-          borderRadius: BorderRadius.circular(12),
-        ),
-        child: Text(isKor ? '🇰🇷 KOR' : '🇺🇸 ENG',
-            style: const TextStyle(color: Colors.white, fontSize: 10, fontWeight: FontWeight.bold)),
-      ),
-    );
-  }
-
-  Widget _hdrIconBtn(IconData icon, VoidCallback onTap, bool active, {double size = 20}) {
-    return GestureDetector(
-      onTap: onTap,
-      child: SizedBox(
-        width: 32, height: 40,
-        child: Center(
-          child: Icon(icon,
-              color: active ? Colors.yellow.shade300 : Colors.white60, size: size),
-        ),
-      ),
-    );
-  }
-
-  Widget _timerBtn(FlashcardState state, FlashcardNotifier notifier, bool isKor) {
-    return GestureDetector(
-      onTap: state.isAutoPlay
-          ? () => _showTimerPicker(context, state, notifier, isKor)
-          : null,
-      child: SizedBox(
-        width: 32, height: 40,
-        child: Stack(
-          clipBehavior: Clip.none,
-          children: [
-            Center(
-              child: Icon(Icons.timer_outlined,
-                  color: state.isAutoPlay ? Colors.yellow.shade300 : Colors.white38, size: 20),
-            ),
-            if (state.isAutoPlay)
-              Positioned(
-                right: 0, top: 6,
-                child: Container(
-                  width: 13, height: 13,
-                  decoration: BoxDecoration(color: Colors.yellow.shade700, shape: BoxShape.circle),
-                  child: Center(
-                    child: Text('${state.intervalSeconds}',
-                        style: const TextStyle(fontSize: 7, color: Colors.white, fontWeight: FontWeight.bold)),
+                  LangPill(isKor: isKor, onToggle: notifier.toggleLanguage),
+                  const SizedBox(width: 8),
+                  CircleButton(
+                    icon: Icons.lock_outline_rounded,
+                    tooltip: isKor ? '부모 설정' : 'Parent settings',
+                    onTap: _openParentSettings,
                   ),
-                ),
+                ],
               ),
+            ),
+            Expanded(
+              child: categoriesAsync.when(
+                loading: () => const _CenteredLoader(),
+                error: (error, _) => _ErrorView(
+                  isKor: isKor,
+                  onRetry: () => ref.invalidate(categoriesProvider),
+                ),
+                data: (_) {
+                  if (item == null) {
+                    return _ErrorView(
+                      isKor: isKor,
+                      onRetry: () => ref.invalidate(categoriesProvider),
+                    );
+                  }
+                  return _CardArea(
+                    item: item,
+                    index: index,
+                    total: total,
+                    state: state,
+                    speaking: _speaking,
+                    onTapCard: () => _speakCurrent(force: true),
+                    onNext: _goNext,
+                    onPrevious: _goPrevious,
+                  );
+                },
+              ),
+            ),
+            const SizedBox(height: 10),
+            SizedBox(
+              height: 96,
+              child: ListView.separated(
+                scrollDirection: Axis.horizontal,
+                padding: const EdgeInsets.symmetric(horizontal: 16),
+                itemCount: core.length,
+                separatorBuilder: (_, __) => const SizedBox(width: 6),
+                itemBuilder: (context, i) {
+                  final c = core[i];
+                  final tint = Color(
+                    AppConstants.coreCategoryTints[c.path] ?? 0xFFFFF0DC,
+                  );
+                  return CategoryChip(
+                    label: isKor
+                        ? c.korName
+                        : (AppConstants.englishShortNames[c.path] ?? c.engName),
+                    tint: tint,
+                    selected: c.path == state.categoryPath,
+                    onTap: () {
+                      _lastSpokenIndex = -1;
+                      notifier.selectCategory(
+                          c.path, categoriesAsync.valueOrNull ?? const []);
+                    },
+                    thumbnail: c.items.isEmpty
+                        ? null
+                        : PhotoImage(
+                            url: c.items.first.image,
+                            fit: BoxFit.cover,
+                          ),
+                  );
+                },
+              ),
+            ),
+            const SizedBox(height: 6),
           ],
         ),
       ),
     );
   }
 
-  // ── 카드 이미지 영역 ──────────────────────────
-  Widget _buildCardArea(List<FlashcardItem> items, int safeIndex,
-      FlashcardItem item, FlashcardState state, FlashcardNotifier notifier) {
-    return GestureDetector(
-      onHorizontalDragEnd: (d) {
-        final s = ref.read(flashcardNotifierProvider);
-        if (d.primaryVelocity! < 0) {
-          _navigateTo((safeIndex + 1) % items.length, items, s);
-        } else {
-          _navigateTo((safeIndex - 1 + items.length) % items.length, items, s);
-        }
-      },
-      child: Padding(
-        padding: const EdgeInsets.fromLTRB(12, 10, 4, 6),
-        child: FadeTransition(
-          opacity: _cardFade,
-          child: GestureDetector(
-            onTapUp: (details) {
-              final sw = MediaQuery.of(context).size.width;
-              final s = ref.read(flashcardNotifierProvider);
-              if (details.globalPosition.dx < sw / 2) {
-                _navigateTo((safeIndex - 1 + items.length) % items.length, items, s);
-              } else {
-                _navigateTo((safeIndex + 1) % items.length, items, s);
-              }
-            },
-            // 그림자로만 이미지 구분
-            child: Container(
-              decoration: BoxDecoration(
-                color: Colors.white,
-                borderRadius: BorderRadius.circular(28),
-                boxShadow: [
-                  BoxShadow(
-                    color: Colors.black.withOpacity(0.15),
-                    blurRadius: 20,
-                    offset: const Offset(0, 6),
+  String _currentCategory(
+    List<FlashcardCategory> core,
+    String path,
+    bool isKor,
+  ) {
+    for (final c in core) {
+      if (c.path == path) return isKor ? c.korName : c.engName;
+    }
+    final names = AppConstants.coreCategoryNames[path];
+    return names == null ? path : (isKor ? names[0] : names[1]);
+  }
+}
+
+bool prevOrNullEmpty(AsyncValue<List<FlashcardCategory>>? previous) {
+  return previous == null || previous.valueOrNull == null;
+}
+
+class _CardArea extends StatefulWidget {
+  final FlashcardItem item;
+  final int index;
+  final int total;
+  final FlashcardState state;
+  final bool speaking;
+  final VoidCallback onTapCard;
+  final VoidCallback onNext;
+  final VoidCallback onPrevious;
+
+  const _CardArea({
+    required this.item,
+    required this.index,
+    required this.total,
+    required this.state,
+    required this.speaking,
+    required this.onTapCard,
+    required this.onNext,
+    required this.onPrevious,
+  });
+
+  @override
+  State<_CardArea> createState() => _CardAreaState();
+}
+
+class _CardAreaState extends State<_CardArea> {
+  int _direction = 1;
+
+  void _handleSwipe(DragEndDetails details) {
+    final velocity = details.primaryVelocity ?? 0;
+    if (velocity < -120) {
+      _direction = 1;
+      widget.onNext();
+    } else if (velocity > 120) {
+      _direction = -1;
+      widget.onPrevious();
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final cardWidth =
+            constraints.maxWidth > 620 ? 520.0 : constraints.maxWidth - 32;
+        return Center(
+          child: SizedBox(
+            width: cardWidth,
+            height: constraints.maxHeight - 8,
+            child: Stack(
+              children: [
+                GestureDetector(
+                  onTap: widget.onTapCard,
+                  onHorizontalDragEnd: _handleSwipe,
+                  child: AnimatedSwitcher(
+                    duration: const Duration(milliseconds: 280),
+                    switchInCurve: Curves.easeOutCubic,
+                    switchOutCurve: Curves.easeInCubic,
+                    transitionBuilder: (child, animation) {
+                      final offset = Tween<Offset>(
+                        begin: Offset(_direction * 0.18, 0),
+                        end: Offset.zero,
+                      ).animate(animation);
+                      return FadeTransition(
+                        opacity: animation,
+                        child: SlideTransition(position: offset, child: child),
+                      );
+                    },
+                    child: _CardFace(
+                      key: ValueKey(
+                          '${widget.state.categoryPath}-${widget.index}'),
+                      item: widget.item,
+                      index: widget.index,
+                      total: widget.total,
+                      state: widget.state,
+                      speaking: widget.speaking,
+                      onSpeaker: widget.onTapCard,
+                    ),
                   ),
-                  BoxShadow(
-                    color: Colors.black.withOpacity(0.06),
-                    blurRadius: 6,
-                    offset: const Offset(0, 2),
+                ),
+                if (widget.total > 1) ...[
+                  Positioned(
+                    left: 8,
+                    top: 0,
+                    bottom: 0,
+                    child: Center(
+                      child: _ArrowButton(
+                        icon: Icons.chevron_left_rounded,
+                        onTap: () {
+                          _direction = -1;
+                          widget.onPrevious();
+                        },
+                      ),
+                    ),
+                  ),
+                  Positioned(
+                    right: 8,
+                    top: 0,
+                    bottom: 0,
+                    child: Center(
+                      child: _ArrowButton(
+                        icon: Icons.chevron_right_rounded,
+                        onTap: () {
+                          _direction = 1;
+                          widget.onNext();
+                        },
+                      ),
+                    ),
                   ),
                 ],
-              ),
-              child: ClipRRect(
-                borderRadius: BorderRadius.circular(28),
-                child: CachedNetworkImage(
-                  imageUrl: item.image,
-                  fit: BoxFit.contain,
-                  width: double.infinity,
-                  height: double.infinity,
-                  placeholder: (_, __) =>
-                  const Center(child: CircularProgressIndicator()),
-                  errorWidget: (_, __, ___) =>
-                  const Icon(Icons.broken_image, size: 80, color: Colors.grey),
-                ),
-              ),
+              ],
             ),
           ),
-        ),
-      ),
+        );
+      },
     );
   }
+}
 
-  // ── 하단 (단어 + 도트) ────────────────────────
-  Widget _buildMinimalBottom(FlashcardItem item, int safeIndex, int total, FlashcardState state) {
+class _CardFace extends StatelessWidget {
+  final FlashcardItem item;
+  final int index;
+  final int total;
+  final FlashcardState state;
+  final bool speaking;
+  final VoidCallback onSpeaker;
+
+  const _CardFace({
+    super.key,
+    required this.item,
+    required this.index,
+    required this.total,
+    required this.state,
+    required this.speaking,
+    required this.onSpeaker,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final word = item.wordFor(state.language);
     return Container(
-      color: Colors.white,
-      padding: const EdgeInsets.fromLTRB(16, 8, 16, 12),
-      child: Row(
-        mainAxisAlignment: MainAxisAlignment.center,
-        children: [
-          if (!state.hideWord)
-            Expanded(
-              child: Text(
-                item.wordFor(state.language),
-                textAlign: TextAlign.center,
-                style: const TextStyle(
-                  fontSize: 24, fontWeight: FontWeight.bold,
-                  color: Color(0xFF1E293B), letterSpacing: 0.5,
-                ),
-              ),
-            ),
-          if (state.hideWord) const Spacer(),
-          _buildProgressDots(safeIndex, total),
-          if (!state.hideWord) const SizedBox(width: 8),
-          if (state.hideWord) const Spacer(),
+      decoration: const BoxDecoration(
+        color: BoardColors.card,
+        borderRadius: BorderRadius.all(Radius.circular(34)),
+        border: Border.fromBorderSide(
+          BorderSide(color: BoardColors.line, width: 2),
+        ),
+        boxShadow: [
+          BoxShadow(color: BoardColors.line, offset: Offset(0, 5)),
         ],
       ),
-    );
-  }
-
-  Widget _buildProgressDots(int current, int total) {
-    const maxDots = 8;
-    if (total <= maxDots) {
-      return Row(
-        mainAxisSize: MainAxisSize.min,
-        children: List.generate(total, (i) => AnimatedContainer(
-          duration: const Duration(milliseconds: 250),
-          margin: const EdgeInsets.symmetric(horizontal: 2),
-          width: i == current ? 14 : 6,
-          height: 6,
-          decoration: BoxDecoration(
-            color: i == current ? const Color(0xFF6C63FF) : const Color(0xFFCBD5E1),
-            borderRadius: BorderRadius.circular(3),
-          ),
-        )),
-      );
-    }
-    return Text('${current + 1}/$total',
-        style: const TextStyle(fontSize: 12, color: Color(0xFF94A3B8), fontWeight: FontWeight.w500));
-  }
-
-  // ── 전체화면 ──────────────────────────────────
-  Widget _buildFullScreen(List<FlashcardItem> items, int safeIndex, FlashcardItem item,
-      FlashcardState state, FlashcardNotifier notifier, bool isKor,
-      List<FlashcardCategory> categories) {
-    return Container(
-      color: Colors.white,
+      clipBehavior: Clip.antiAlias,
       child: Column(
         children: [
-          // 1번: 왼쪽 자리 invisible, 오른쪽에 fullscreen_exit
-          Container(
-            decoration: const BoxDecoration(
-              gradient: LinearGradient(colors: [Color(0xFF6C63FF), Color(0xFF48B4E0)]),
-              borderRadius: BorderRadius.only(
-                bottomLeft: Radius.circular(18),
-                bottomRight: Radius.circular(18),
-              ),
-            ),
-            child: SafeArea(
-              bottom: false,
-              child: Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                child: Row(
-                  children: [
-                    // 왼쪽 자리 유지 (invisible)
-                    const SizedBox(width: 32, height: 40),
-                    _langToggle(isKor, () => notifier.setLanguage(isKor ? 'eng' : 'kor')),
-                    // Coach Mark 다시보기
-                    GestureDetector(
-                      onTap: () => setState(() { _showCoachMark = true; _coachStep = 0; }),
-                      child: SizedBox(
-                        width: 28, height: 40,
-                        child: Center(
-                          child: Container(
-                            width: 20, height: 20,
-                            decoration: BoxDecoration(
-                              color: Colors.white.withOpacity(0.25),
-                              shape: BoxShape.circle,
-                            ),
-                            child: const Center(
-                              child: Text('?', style: TextStyle(
-                                  color: Colors.white, fontSize: 12,
-                                  fontWeight: FontWeight.bold)),
-                            ),
-                          ),
-                        ),
+          Expanded(
+            flex: 7,
+            child: Stack(
+              fit: StackFit.expand,
+              children: [
+                ColoredBox(
+                  color: BoardColors.apricot.withValues(alpha: 0.35),
+                  child: PhotoImage(url: item.image),
+                ),
+                Positioned(
+                  top: 14,
+                  left: 14,
+                  child: Container(
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                    decoration: BoxDecoration(
+                      color: Colors.white.withValues(alpha: 0.9),
+                      borderRadius: BorderRadius.circular(999),
+                    ),
+                    child: Text(
+                      '${index + 1}',
+                      style: const TextStyle(
+                        fontSize: 12,
+                        color: BoardColors.inkSoft,
                       ),
                     ),
-                    const Spacer(),
-                    _hdrIconBtn(
-                        state.isTtsEnabled ? Icons.volume_up : Icons.volume_off,
-                        notifier.toggleTts, state.isTtsEnabled),
-                    _hdrIconBtn(
-                        state.hideWord ? Icons.visibility_off : Icons.visibility,
-                        notifier.toggleHideWord, !state.hideWord),
-                    _hdrIconBtn(
-                        Icons.shuffle,
-                            () => notifier.toggleRandom(categories), state.isRandom),
-                    _timerBtn(state, notifier, isKor),
-                    _hdrIconBtn(
-                        state.isAutoPlay ? Icons.pause_circle : Icons.play_circle,
-                        notifier.toggleAutoPlay, state.isAutoPlay),
-                    // 오른쪽에 fullscreen_exit
-                    _hdrIconBtn(Icons.fullscreen_exit, _toggleFullScreen, false),
-                    _hdrIconBtn(Icons.help_outline, () => setState(() {
-                      _showCoachMark = true;
-                      _coachStep = 0;
-                    }), false),
-                  ],
-                ),
-              ),
-            ),
-          ),
-
-          // 이미지 (최대)
-          Expanded(
-            child: GestureDetector(
-              onHorizontalDragEnd: (d) {
-                final s = ref.read(flashcardNotifierProvider);
-                if (d.primaryVelocity! < 0) {
-                  _navigateTo((safeIndex + 1) % items.length, items, s);
-                } else {
-                  _navigateTo((safeIndex - 1 + items.length) % items.length, items, s);
-                }
-              },
-              onTapUp: (details) {
-                final sw = MediaQuery.of(context).size.width;
-                final s = ref.read(flashcardNotifierProvider);
-                if (details.globalPosition.dx < sw / 2) {
-                  _navigateTo((safeIndex - 1 + items.length) % items.length, items, s);
-                } else {
-                  _navigateTo((safeIndex + 1) % items.length, items, s);
-                }
-              },
-              child: Padding(
-                padding: const EdgeInsets.all(12),
-                child: FadeTransition(
-                  opacity: _cardFade,
-                  child: CachedNetworkImage(
-                    imageUrl: item.image,
-                    fit: BoxFit.contain,
-                    width: double.infinity,
-                    height: double.infinity,
-                    placeholder: (_, __) => const Center(child: CircularProgressIndicator()),
-                    errorWidget: (_, __, ___) =>
-                    const Icon(Icons.broken_image, size: 80, color: Colors.grey),
                   ),
                 ),
-              ),
-            ),
-          ),
-
-          // 단어 + 도트
-          Padding(
-            padding: const EdgeInsets.fromLTRB(16, 4, 16, 10),
-            child: Row(
-              mainAxisAlignment: MainAxisAlignment.center,
-              children: [
-                if (!state.hideWord)
-                  Expanded(
-                    child: Text(item.wordFor(state.language),
-                        textAlign: TextAlign.center,
-                        style: const TextStyle(
-                            fontSize: 22, fontWeight: FontWeight.bold,
-                            color: Color(0xFF1E293B))),
-                  ),
-                _buildProgressDots(safeIndex, items.length),
               ],
+            ),
+          ),
+          Expanded(
+            flex: 3,
+            child: LayoutBuilder(
+              builder: (context, box) {
+                final wordSize =
+                    (box.maxHeight * 0.68).clamp(36.0, 92.0).toDouble();
+                return Padding(
+                  padding: const EdgeInsets.fromLTRB(18, 8, 18, 12),
+                  child: Column(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      Expanded(
+                        child: Row(
+                          mainAxisAlignment: MainAxisAlignment.center,
+                          children: [
+                            Flexible(
+                              child: AnimatedOpacity(
+                                duration: const Duration(milliseconds: 200),
+                                opacity: state.hideWord ? 0 : 1,
+                                child: FittedBox(
+                                  fit: BoxFit.scaleDown,
+                                  child: Text(
+                                    word,
+                                    maxLines: 1,
+                                    style: TextStyle(
+                                      fontSize: wordSize,
+                                      height: 1.1,
+                                      color: BoardColors.ink,
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            ),
+                            const SizedBox(width: 12),
+                            SpeakerButton(
+                              size: 46,
+                              busy: speaking,
+                              onTap: onSpeaker,
+                            ),
+                          ],
+                        ),
+                      ),
+                      const SizedBox(height: 6),
+                      _ProgressBar(
+                        value: total == 0 ? 0 : (index + 1) / total,
+                      ),
+                    ],
+                  ),
+                );
+              },
             ),
           ),
         ],
       ),
     );
   }
+}
 
-  // ── 4번: Coach Mark ───────────────────────────
-  Widget _buildCoachMark(bool isKor) {
-    final steps = _coachSteps;
+class _ProgressBar extends StatelessWidget {
+  final double value;
 
-    if (_coachStep >= steps.length) {
-      // 완료 화면 - 홈과 동일한 스타일
-      return GestureDetector(
-        onTap: () async {
-          final prefs = await SharedPreferences.getInstance();
-          await prefs.setBool('flashcard_coach_seen', true);
-          setState(() => _showCoachMark = false);
-        },
-        child: Container(
-          color: Colors.black.withOpacity(0.75),
-          child: Center(
-            child: Column(
-              mainAxisAlignment: MainAxisAlignment.center,
-              children: [
-                Image.asset(
-                  'assets/images/bear_character.png',
-                  width: 120,
-                  errorBuilder: (_, __, ___) =>
-                  const Text('🐻', style: TextStyle(fontSize: 64, decoration: TextDecoration.none)),
-                ),
-                const SizedBox(height: 16),
-                Text(
-                  isKor ? '이제 시작해볼까요? 🎉\n즐거운 학습 되세요!' : 'Ready to go! 🎉\nHappy learning!',
-                  textAlign: TextAlign.center,
-                  style: const TextStyle(
-                    color: Colors.white, fontSize: 22,
-                    fontWeight: FontWeight.bold, height: 1.6,
-                    decoration: TextDecoration.none,
-                  ),
-                ),
-                const SizedBox(height: 28),
-                GestureDetector(
-                  onTap: () async {
-                    final prefs = await SharedPreferences.getInstance();
-                    await prefs.setBool('flashcard_coach_seen', true);
-                    setState(() => _showCoachMark = false);
-                  },
-                  child: Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 36, vertical: 14),
-                    decoration: BoxDecoration(
-                      gradient: const LinearGradient(
-                          colors: [Color(0xFF6C63FF), Color(0xFF06B6D4)]),
-                      borderRadius: BorderRadius.circular(30),
-                      boxShadow: [
-                        BoxShadow(
-                          color: const Color(0xFF6C63FF).withOpacity(0.4),
-                          blurRadius: 12, offset: const Offset(0, 4),
-                        )
-                      ],
-                    ),
-                    child: Text(
-                      isKor ? '시작하기 🚀' : 'Let\'s Go 🚀',
-                      style: const TextStyle(
-                        color: Colors.white, fontSize: 16,
-                        fontWeight: FontWeight.bold,
-                        decoration: TextDecoration.none,
-                      ),
-                    ),
-                  ),
-                ),
-              ],
-            ),
-          ),
-        ),
-      );
-    }
+  const _ProgressBar({required this.value});
 
-    final step = steps[_coachStep];
-    return GestureDetector(
-      onTap: () => setState(() => _coachStep++),
-      onHorizontalDragEnd: (d) {
-        if (d.primaryVelocity! < 0 && _coachStep < steps.length) {
-          setState(() => _coachStep++);
-        } else if (d.primaryVelocity! > 0 && _coachStep > 0) {
-          setState(() => _coachStep--);
-        }
-      },
-      child: Container(
-        color: Colors.black.withOpacity(0.70),
-        child: Column(
+  @override
+  Widget build(BuildContext context) {
+    return ClipRRect(
+      borderRadius: BorderRadius.circular(99),
+      child: SizedBox(
+        height: 8,
+        child: Stack(
           children: [
-            const Spacer(),
-            // 설명 카드
-            Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 28),
-              child: Container(
-                padding: const EdgeInsets.all(24),
-                decoration: BoxDecoration(
-                  color: Colors.white,
-                  borderRadius: BorderRadius.circular(28),
-                  boxShadow: [BoxShadow(color: Colors.black.withOpacity(0.15), blurRadius: 24)],
-                ),
-                child: Column(
-                  children: [
-                    Icon(step['icon'] as IconData, color: const Color(0xFF6C63FF), size: 48),
-                    const SizedBox(height: 12),
-                    Text(
-                      isKor ? step['titleKor'] as String : step['titleEng'] as String,
-                      style: const TextStyle(fontSize: 20, fontWeight: FontWeight.bold,
-                          color: Color(0xFF1E293B), decoration: TextDecoration.none),
-                    ),
-                    const SizedBox(height: 10),
-                    Text(
-                      isKor ? step['descKor'] as String : step['descEng'] as String,
-                      textAlign: TextAlign.center,
-                      style: const TextStyle(fontSize: 14, color: Colors.black54,
-                          height: 1.6, decoration: TextDecoration.none),
-                    ),
-                  ],
-                ),
-              ),
+            const Positioned.fill(child: ColoredBox(color: BoardColors.line)),
+            FractionallySizedBox(
+              widthFactor: value.clamp(0, 1),
+              child: const ColoredBox(color: BoardColors.orange),
             ),
-            const SizedBox(height: 24),
+          ],
+        ),
+      ),
+    );
+  }
+}
 
-            // 도트 인디케이터
-            Row(
-              mainAxisAlignment: MainAxisAlignment.center,
-              children: List.generate(steps.length + 1, (i) => AnimatedContainer(
-                duration: const Duration(milliseconds: 250),
-                margin: const EdgeInsets.symmetric(horizontal: 4),
-                width: i == _coachStep ? 20 : 8,
-                height: 8,
-                decoration: BoxDecoration(
-                  color: i == _coachStep ? Colors.white : Colors.white38,
-                  borderRadius: BorderRadius.circular(4),
-                ),
-              )),
+class _ArrowButton extends StatelessWidget {
+  final IconData icon;
+  final VoidCallback onTap;
+
+  const _ArrowButton({required this.icon, required this.onTap});
+
+  @override
+  Widget build(BuildContext context) {
+    return GestureDetector(
+      onTap: onTap,
+      behavior: HitTestBehavior.opaque,
+      child: Container(
+        width: 38,
+        height: 38,
+        decoration: BoxDecoration(
+          color: Colors.white.withValues(alpha: 0.92),
+          shape: BoxShape.circle,
+          border: Border.all(color: BoardColors.line, width: 1.5),
+        ),
+        child: Icon(icon, size: 22, color: BoardColors.inkSoft),
+      ),
+    );
+  }
+}
+
+class _CenteredLoader extends StatelessWidget {
+  const _CenteredLoader();
+
+  @override
+  Widget build(BuildContext context) {
+    return const Center(
+      child: SizedBox(
+        width: 26,
+        height: 26,
+        child: CircularProgressIndicator(
+          strokeWidth: 2.5,
+          color: BoardColors.orange,
+        ),
+      ),
+    );
+  }
+}
+
+class _ErrorView extends StatelessWidget {
+  final bool isKor;
+  final VoidCallback onRetry;
+
+  const _ErrorView({required this.isKor, required this.onRetry});
+
+  @override
+  Widget build(BuildContext context) {
+    return Center(
+      child: Padding(
+        padding: const EdgeInsets.all(28),
+        child: Column(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            const Icon(Icons.cloud_off_rounded,
+                size: 40, color: BoardColors.inkFaint),
+            const SizedBox(height: 12),
+            Text(
+              isKor ? '카드를 불러오지 못했어요' : "Couldn't load the cards",
+              style: BoardText.title,
+            ),
+            const SizedBox(height: 4),
+            Text(
+              isKor
+                  ? '인터넷 연결을 확인하고 다시 시도해 주세요'
+                  : 'Check the connection and try again',
+              textAlign: TextAlign.center,
+              style: BoardText.caption,
             ),
             const SizedBox(height: 16),
-            Text(
-              isKor ? '탭하거나 스와이프하여 이동' : 'Tap or swipe to navigate',
-              style: const TextStyle(color: Colors.white60, fontSize: 13,
-                  decoration: TextDecoration.none),
-            ),
-            const Spacer(),
-
-            // 하단 건너뛰기 버튼
-            Padding(
-              padding: const EdgeInsets.fromLTRB(24, 0, 24, 32),
-              child: Row(
-                children: [
-                  // 오늘 하루 보지 않기
-                  Expanded(
-                    child: GestureDetector(
-                      onTap: () async {
-                        final prefs = await SharedPreferences.getInstance();
-                        final tomorrow = DateTime.now().add(const Duration(days: 1));
-                        await prefs.setInt('flashcard_coach_hide_until',
-                            tomorrow.millisecondsSinceEpoch);
-                        setState(() => _showCoachMark = false);
-                      },
-                      child: Container(
-                        padding: const EdgeInsets.symmetric(vertical: 14),
-                        decoration: BoxDecoration(
-                          color: Colors.white.withOpacity(0.15),
-                          borderRadius: BorderRadius.circular(14),
-                          border: Border.all(color: Colors.white30),
-                        ),
-                        child: Text(
-                          isKor ? '오늘 하루 보지 않기' : 'Hide for today',
-                          textAlign: TextAlign.center,
-                          style: const TextStyle(color: Colors.white70, fontSize: 13,
-                              decoration: TextDecoration.none),
-                        ),
-                      ),
-                    ),
-                  ),
-                  const SizedBox(width: 10),
-                  // 건너뛰기 (다음에 또 보임)
-                  Expanded(
-                    child: GestureDetector(
-                      onTap: () => setState(() => _showCoachMark = false),
-                      child: Container(
-                        padding: const EdgeInsets.symmetric(vertical: 14),
-                        decoration: BoxDecoration(
-                          color: Colors.white.withOpacity(0.9),
-                          borderRadius: BorderRadius.circular(14),
-                        ),
-                        child: Text(
-                          isKor ? '건너뛰기' : 'Skip',
-                          textAlign: TextAlign.center,
-                          style: const TextStyle(
-                              color: Color(0xFF6C63FF), fontSize: 13,
-                              fontWeight: FontWeight.bold,
-                              decoration: TextDecoration.none),
-                        ),
-                      ),
-                    ),
-                  ),
-                ],
+            GestureDetector(
+              onTap: onRetry,
+              behavior: HitTestBehavior.opaque,
+              child: Container(
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 20, vertical: 10),
+                decoration: BoxDecoration(
+                  color: BoardColors.orange,
+                  borderRadius: BorderRadius.circular(999),
+                ),
+                child: Text(
+                  isKor ? '다시 불러오기' : 'Try again',
+                  style: const TextStyle(color: Colors.white, fontSize: 14),
+                ),
               ),
             ),
           ],
@@ -837,107 +640,202 @@ class _FlashcardScreenState extends ConsumerState<FlashcardScreen>
   }
 }
 
-// ── 카테고리 사이드바 ─────────────────────────
-class _CategorySidebar extends ConsumerWidget {
-  final List<FlashcardCategory> categories;
-  const _CategorySidebar({required this.categories});
-
-  static String _emoji(String path, String korName) {
-    const map = {
-      '통합': '🌟', 'all': '🌟',
-      '공룡': '🦕', 'dinosaur': '🦕',
-      '과일': '🍎', 'fruit': '🍎',
-      '교통수단': '🚗', 'transport': '🚗', '교통': '🚗',
-      '국가': '🌍', 'country': '🌍',
-      '꽃': '🌸', 'flower': '🌸',
-      '날씨': '⛅', 'weather': '⛅',
-      '동물': '🐻', 'animal': '🐻',
-      '색깔': '🎨', 'color': '🎨', '색': '🎨',
-      '숫자': '🔢', 'number': '🔢',
-      '음식': '🍔', 'food': '🍔',
-      '악기': '🎸', 'instrument': '🎸',
-      '알파벳': '🔤', 'alphabet': '🔤',
-      '직업': '👷', 'job': '👷',
-      '채소': '🥦', 'vegetable': '🥦',
-      '신체': '👤', 'body': '👤',
-      '도형': '🔷', 'shape': '🔷',
-    };
-    return map[path] ?? map[korName] ?? '📚';
-  }
+/// 부모 설정 바텀시트: 자동 넘김, 간격, 셔플, 글자 숨김, 소리.
+class _ParentSettingsSheet extends ConsumerWidget {
+  const _ParentSettingsSheet();
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final state = ref.watch(flashcardNotifierProvider);
     final notifier = ref.read(flashcardNotifierProvider.notifier);
-    final allCategories = [
-      FlashcardCategory(path: '통합', korName: '전체', engName: 'All', items: []),
-      ...categories,
-    ];
-    final isKor = state.language == 'kor';
-    return Container(
-      width: 68,
-      margin: const EdgeInsets.only(right: 8, top: 10, bottom: 8),
-      child: ListView.builder(
-        padding: EdgeInsets.zero,
-        itemCount: allCategories.length,
-        itemBuilder: (_, i) {
-          final cat = allCategories[i];
-          final isSelected = state.selectedCategories.contains(cat.path);
-          const color = Color(0xFF6C63FF);
-          const selectedBg = Color(0xFFEEECFF);      // 연한 보라 배경
-          const selectedText = Color(0xFF6C63FF);    // 보라 텍스트
-          const unselectedText = Color(0xFFB0B8C8);  // 연한 회색
-          final label = isKor ? cat.korName : cat.engName;
-          final emoji = _emoji(cat.path, cat.korName);
+    final categories = ref.read(categoriesProvider).valueOrNull ?? const [];
+    final isKor = state.isKor;
 
-          return GestureDetector(
-            onTap: () => notifier.toggleCategory(cat.path, categories),
-            child: AnimatedContainer(
-              duration: const Duration(milliseconds: 200),
-              margin: const EdgeInsets.only(bottom: 6),
-              height: 58,
-              decoration: BoxDecoration(
-                color: isSelected ? const Color(0xFFEEECFF) : Colors.white,
-                borderRadius: BorderRadius.circular(14),
-                border: Border.all(
-                  color: isSelected
-                      ? const Color(0xFF6C63FF).withOpacity(0.3)
-                      : Colors.transparent,
-                  width: 1.5,
+    return Container(
+      decoration: const BoxDecoration(
+        color: BoardColors.paper,
+        borderRadius: BorderRadius.vertical(top: Radius.circular(28)),
+      ),
+      padding: const EdgeInsets.fromLTRB(20, 10, 20, 20),
+      child: SafeArea(
+        top: false,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Center(
+              child: Container(
+                width: 44,
+                height: 4,
+                decoration: BoxDecoration(
+                  color: BoardColors.line,
+                  borderRadius: BorderRadius.circular(99),
                 ),
-                boxShadow: [
-                  BoxShadow(
-                    color: isSelected
-                        ? const Color(0xFF6C63FF).withOpacity(0.08)
-                        : Colors.black.withOpacity(0.04),
-                    blurRadius: 4,
-                    offset: const Offset(0, 2),
-                  )
-                ],
-              ),
-              child: Column(
-                mainAxisAlignment: MainAxisAlignment.center,
-                children: [
-                  Text(emoji, style: TextStyle(fontSize: isSelected ? 20 : 18)),
-                  const SizedBox(height: 2),
-                  Text(
-                    label,
-                    textAlign: TextAlign.center,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      fontSize: 9,
-                      fontWeight: isSelected ? FontWeight.bold : FontWeight.normal,
-                      color: isSelected
-                          ? const Color(0xFF6C63FF)
-                          : const Color(0xFFB0B8C8),
-                    ),
-                  ),
-                ],
               ),
             ),
-          );
-        },
+            const SizedBox(height: 16),
+            Row(
+              children: [
+                const Icon(Icons.lock_outline_rounded,
+                    size: 18, color: BoardColors.inkSoft),
+                const SizedBox(width: 8),
+                Text(isKor ? '부모 설정' : 'Parent settings', style: BoardText.h2),
+              ],
+            ),
+            const SizedBox(height: 4),
+            Text(
+              isKor
+                  ? '아이에게 맞게 카드 넘김을 조절해 주세요'
+                  : 'Tune the card flow for your child',
+              style: BoardText.caption,
+            ),
+            const SizedBox(height: 14),
+            _SwitchRow(
+              label: isKor ? '자동 넘김' : 'Auto play',
+              value: state.isAutoPlay,
+              onChanged: (_) => notifier.toggleAutoPlay(),
+            ),
+            _IntervalRow(
+              isKor: isKor,
+              value: state.intervalSeconds,
+              enabled: state.isAutoPlay,
+              onChanged: notifier.setInterval,
+            ),
+            _SwitchRow(
+              label: isKor ? '카드 섞기' : 'Shuffle',
+              value: state.isRandom,
+              onChanged: (_) => notifier.toggleRandom(categories),
+            ),
+            _SwitchRow(
+              label: isKor ? '글자 숨기기' : 'Hide the word',
+              value: state.hideWord,
+              onChanged: (_) => notifier.toggleHideWord(),
+            ),
+            _SwitchRow(
+              label: isKor ? '발음 소리' : 'Voice',
+              value: state.isTtsEnabled,
+              onChanged: (_) => notifier.toggleTts(),
+            ),
+            const SizedBox(height: 10),
+            GestureDetector(
+              onTap: () => Navigator.of(context).pop(),
+              behavior: HitTestBehavior.opaque,
+              child: Container(
+                width: double.infinity,
+                padding: const EdgeInsets.symmetric(vertical: 14),
+                decoration: BoxDecoration(
+                  color: BoardColors.ink,
+                  borderRadius: BorderRadius.circular(16),
+                ),
+                child: Text(
+                  isKor ? '닫기' : 'Close',
+                  textAlign: TextAlign.center,
+                  style: const TextStyle(color: Colors.white, fontSize: 15),
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _SwitchRow extends StatelessWidget {
+  final String label;
+  final bool value;
+  final ValueChanged<bool> onChanged;
+
+  const _SwitchRow({
+    required this.label,
+    required this.value,
+    required this.onChanged,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 2),
+      child: Row(
+        children: [
+          Expanded(child: Text(label, style: BoardText.title)),
+          Switch(
+            value: value,
+            onChanged: onChanged,
+            activeThumbColor: Colors.white,
+            activeTrackColor: BoardColors.orange,
+            inactiveTrackColor: BoardColors.line,
+            inactiveThumbColor: Colors.white,
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _IntervalRow extends StatelessWidget {
+  final bool isKor;
+  final int value;
+  final bool enabled;
+  final ValueChanged<int> onChanged;
+
+  const _IntervalRow({
+    required this.isKor,
+    required this.value,
+    required this.enabled,
+    required this.onChanged,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 6),
+      child: Row(
+        children: [
+          Expanded(
+            child: Text(
+              isKor ? '넘김 간격' : 'Interval',
+              style: BoardText.title.copyWith(
+                color: enabled ? BoardColors.ink : BoardColors.inkFaint,
+              ),
+            ),
+          ),
+          Container(
+            padding: const EdgeInsets.all(3),
+            decoration: BoardTheme.surface(radius: 999, shadow: false),
+            child: Row(
+              children: [
+                for (final sec in [3, 5, 8])
+                  GestureDetector(
+                    onTap: enabled ? () => onChanged(sec) : null,
+                    behavior: HitTestBehavior.opaque,
+                    child: AnimatedContainer(
+                      duration: const Duration(milliseconds: 160),
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 12, vertical: 6),
+                      decoration: BoxDecoration(
+                        color: value == sec
+                            ? BoardColors.orange
+                            : Colors.transparent,
+                        borderRadius: BorderRadius.circular(999),
+                      ),
+                      child: Text(
+                        '$sec초',
+                        style: TextStyle(
+                          fontSize: 12.5,
+                          color: value == sec
+                              ? Colors.white
+                              : (enabled
+                                  ? BoardColors.inkSoft
+                                  : BoardColors.inkFaint),
+                        ),
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+          ),
+        ],
       ),
     );
   }

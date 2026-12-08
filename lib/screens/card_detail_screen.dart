@@ -1,8 +1,9 @@
-import 'package:cached_network_image/cached_network_image.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../models/flashcard_model.dart';
 import '../providers/flashcard_provider.dart';
+import '../theme/board_theme.dart';
+import '../widgets/photo_image.dart';
 
 class CardDetailScreen extends ConsumerStatefulWidget {
   const CardDetailScreen({super.key});
@@ -15,7 +16,8 @@ class _CardDetailScreenState extends ConsumerState<CardDetailScreen> {
   String _searchQuery = '';
   String _selectedCategory = '통합';
 
-  void _showCardDetail(BuildContext context, FlashcardItem item, String language) {
+  void _showCardDetail(
+      BuildContext context, FlashcardItem item, String language) {
     showModalBottomSheet(
       context: context,
       isScrollControlled: true,
@@ -33,24 +35,23 @@ class _CardDetailScreenState extends ConsumerState<CardDetailScreen> {
     final isKor = language == 'kor';
 
     return Scaffold(
-      backgroundColor: const Color(0xFFF0F4FF),
+      backgroundColor: BoardColors.paper,
       appBar: AppBar(
-        backgroundColor: Colors.white,
-        elevation: 1,
+        backgroundColor: BoardColors.paper,
+        elevation: 0,
         leading: BackButton(onPressed: () => Navigator.pop(context)),
         title: Text(
           isKor ? '카드 정보' : 'Card Details',
           style: const TextStyle(
-              color: Colors.orange, fontWeight: FontWeight.bold),
+              color: BoardColors.ink, fontWeight: FontWeight.bold),
         ),
         actions: [
           TextButton(
             onPressed: () => notifier.setLanguage(isKor ? 'eng' : 'kor'),
             child: Text(
               isKor ? '한글' : 'English',
-              style: TextStyle(
-                  color: isKor ? Colors.orange : Colors.red,
-                  fontWeight: FontWeight.bold),
+              style: const TextStyle(
+                  color: BoardColors.orangeDeep, fontWeight: FontWeight.bold),
             ),
           ),
         ],
@@ -67,18 +68,18 @@ class _CardDetailScreenState extends ConsumerState<CardDetailScreen> {
           final allItems = _selectedCategory == '통합'
               ? categories.expand((c) => c.items).toList()
               : categories
-              .where((c) => c.path == _selectedCategory)
-              .expand((c) => c.items)
-              .toList();
+                  .where((c) => c.path == _selectedCategory)
+                  .expand((c) => c.items)
+                  .toList();
           final filtered = _searchQuery.isEmpty
               ? allItems
               : allItems
-              .where((item) =>
-          item.korWord.contains(_searchQuery) ||
-              item.engWord
-                  .toLowerCase()
-                  .contains(_searchQuery.toLowerCase()))
-              .toList();
+                  .where((item) =>
+                      item.korWord.contains(_searchQuery) ||
+                      item.engWord
+                          .toLowerCase()
+                          .contains(_searchQuery.toLowerCase()))
+                  .toList();
 
           return Column(
             children: [
@@ -110,14 +111,13 @@ class _CardDetailScreenState extends ConsumerState<CardDetailScreen> {
                     final cat = allCategories[i];
                     final isSelected = _selectedCategory == cat.path;
                     return GestureDetector(
-                      onTap: () =>
-                          setState(() => _selectedCategory = cat.path),
+                      onTap: () => setState(() => _selectedCategory = cat.path),
                       child: Container(
                         margin: const EdgeInsets.only(right: 8),
                         padding: const EdgeInsets.symmetric(
                             horizontal: 16, vertical: 8),
                         decoration: BoxDecoration(
-                          color: isSelected ? Colors.blue : Colors.white,
+                          color: isSelected ? BoardColors.orange : Colors.white,
                           borderRadius: BorderRadius.circular(20),
                         ),
                         child: Text(
@@ -138,12 +138,14 @@ class _CardDetailScreenState extends ConsumerState<CardDetailScreen> {
               const SizedBox(height: 8),
               // 결과 수
               Padding(
-                padding: const EdgeInsets.symmetric(
-                    horizontal: 16, vertical: 4),
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
                 child: Align(
                   alignment: Alignment.centerLeft,
                   child: Text(
-                    isKor ? '총 ${filtered.length}개' : '${filtered.length} cards',
+                    isKor
+                        ? '총 ${filtered.length}개'
+                        : '${filtered.length} cards',
                     style: const TextStyle(fontSize: 12, color: Colors.grey),
                   ),
                 ),
@@ -152,64 +154,54 @@ class _CardDetailScreenState extends ConsumerState<CardDetailScreen> {
               Expanded(
                 child: filtered.isEmpty
                     ? Center(
-                  child: Text(
-                    isKor ? '검색 결과가 없습니다.' : 'No results found.',
-                    style: const TextStyle(color: Colors.grey),
-                  ),
-                )
-                    : GridView.builder(
-                  padding: const EdgeInsets.all(12),
-                  gridDelegate:
-                  const SliverGridDelegateWithFixedCrossAxisCount(
-                    crossAxisCount: 3,
-                    crossAxisSpacing: 8,
-                    mainAxisSpacing: 8,
-                    childAspectRatio: 0.75,
-                  ),
-                  itemCount: filtered.length,
-                  itemBuilder: (_, i) {
-                    final item = filtered[i];
-                    return GestureDetector(
-                      onTap: () =>
-                          _showCardDetail(context, item, language),
-                      child: Card(
-                        shape: RoundedRectangleBorder(
-                            borderRadius: BorderRadius.circular(12)),
-                        child: Column(
-                          children: [
-                            Expanded(
-                              child: ClipRRect(
-                                borderRadius:
-                                const BorderRadius.vertical(
-                                    top: Radius.circular(12)),
-                                child: CachedNetworkImage(
-                                  imageUrl: item.image,
-                                  fit: BoxFit.cover,
-                                  width: double.infinity,
-                                  placeholder: (_, __) => const Center(
-                                      child: CircularProgressIndicator(
-                                          strokeWidth: 2)),
-                                  errorWidget: (_, __, ___) =>
-                                  const Icon(Icons.broken_image),
-                                ),
-                              ),
-                            ),
-                            Padding(
-                              padding: const EdgeInsets.all(6),
-                              child: Text(
-                                item.wordFor(language),
-                                textAlign: TextAlign.center,
-                                style: const TextStyle(
-                                    fontSize: 12,
-                                    fontWeight: FontWeight.bold),
-                              ),
-                            ),
-                          ],
+                        child: Text(
+                          isKor ? '검색 결과가 없습니다.' : 'No results found.',
+                          style: const TextStyle(color: Colors.grey),
                         ),
+                      )
+                    : GridView.builder(
+                        padding: const EdgeInsets.all(12),
+                        gridDelegate:
+                            const SliverGridDelegateWithFixedCrossAxisCount(
+                          crossAxisCount: 3,
+                          crossAxisSpacing: 8,
+                          mainAxisSpacing: 8,
+                          childAspectRatio: 0.75,
+                        ),
+                        itemCount: filtered.length,
+                        itemBuilder: (_, i) {
+                          final item = filtered[i];
+                          return GestureDetector(
+                            onTap: () =>
+                                _showCardDetail(context, item, language),
+                            child: Card(
+                              shape: RoundedRectangleBorder(
+                                  borderRadius: BorderRadius.circular(12)),
+                              child: Column(
+                                children: [
+                                  Expanded(
+                                    child: ClipRRect(
+                                      borderRadius: const BorderRadius.vertical(
+                                          top: Radius.circular(12)),
+                                      child: PhotoImage(url: item.image),
+                                    ),
+                                  ),
+                                  Padding(
+                                    padding: const EdgeInsets.all(6),
+                                    child: Text(
+                                      item.wordFor(language),
+                                      textAlign: TextAlign.center,
+                                      style: const TextStyle(
+                                          fontSize: 12,
+                                          fontWeight: FontWeight.bold),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          );
+                        },
                       ),
-                    );
-                  },
-                ),
               ),
             ],
           );
@@ -254,15 +246,10 @@ class _CardDetailModal extends ConsumerWidget {
           // 이미지
           ClipRRect(
             borderRadius: BorderRadius.circular(20),
-            child: CachedNetworkImage(
-              imageUrl: item.image,
+            child: SizedBox(
               height: 220,
               width: double.infinity,
-              fit: BoxFit.contain,
-              placeholder: (_, __) =>
-              const Center(child: CircularProgressIndicator()),
-              errorWidget: (_, __, ___) =>
-              const Icon(Icons.broken_image, size: 80, color: Colors.grey),
+              child: PhotoImage(url: item.image, fit: BoxFit.contain),
             ),
           ),
           const SizedBox(height: 24),
@@ -303,11 +290,12 @@ class _CardDetailModal extends ConsumerWidget {
             ),
             child: Row(
               children: [
-                const Icon(Icons.folder_outlined,
-                    color: Colors.grey, size: 18),
+                const Icon(Icons.folder_outlined, color: Colors.grey, size: 18),
                 const SizedBox(width: 8),
                 Text(
-                  isKor ? '카테고리: ${item.categoryPath}' : 'Category: ${item.categoryPath}',
+                  isKor
+                      ? '카테고리: ${item.categoryPath}'
+                      : 'Category: ${item.categoryPath}',
                   style: const TextStyle(color: Colors.grey, fontSize: 13),
                 ),
               ],
@@ -323,8 +311,8 @@ class _CardDetailModal extends ConsumerWidget {
               icon: const Icon(Icons.volume_up),
               label: Text(
                 isKor ? '발음 듣기' : 'Listen',
-                style: const TextStyle(
-                    fontSize: 16, fontWeight: FontWeight.bold),
+                style:
+                    const TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
               ),
               style: ElevatedButton.styleFrom(
                 backgroundColor: Colors.blue,
@@ -361,9 +349,9 @@ class _WordChip extends StatelessWidget {
       child: Container(
         padding: const EdgeInsets.symmetric(vertical: 14, horizontal: 12),
         decoration: BoxDecoration(
-          color: color.withOpacity(0.08),
+          color: color.withValues(alpha: 0.08),
           borderRadius: BorderRadius.circular(14),
-          border: Border.all(color: color.withOpacity(0.3)),
+          border: Border.all(color: color.withValues(alpha: 0.3)),
         ),
         child: Column(
           children: [
@@ -375,9 +363,10 @@ class _WordChip extends StatelessWidget {
                 style: TextStyle(
                     fontSize: 18,
                     fontWeight: FontWeight.bold,
-                    color: color.withOpacity(0.85))),
+                    color: color.withValues(alpha: 0.85))),
             const SizedBox(height: 4),
-            Icon(Icons.volume_up, size: 16, color: color.withOpacity(0.6)),
+            Icon(Icons.volume_up,
+                size: 16, color: color.withValues(alpha: 0.6)),
           ],
         ),
       ),

@@ -36,8 +36,7 @@ class FlashcardItem {
     required this.categoryPath,
   });
 
-  String wordFor(String language) =>
-      language == 'kor' ? korWord : engWord;
+  String wordFor(String language) => language == 'kor' ? korWord : engWord;
 
   factory FlashcardItem.fromJson(Map<String, dynamic> json) {
     return FlashcardItem(
