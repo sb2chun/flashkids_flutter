@@ -26,6 +26,8 @@ class _FlashcardScreenState extends ConsumerState<FlashcardScreen> {
   Timer? _speakTimer;
   bool _speaking = false;
   int _lastSpokenIndex = -1;
+  bool _showLockHint = false;
+  Timer? _lockHintTimer;
 
   @override
   void initState() {
@@ -44,8 +46,24 @@ class _FlashcardScreenState extends ConsumerState<FlashcardScreen> {
   void dispose() {
     _autoTimer?.cancel();
     _speakTimer?.cancel();
+    _lockHintTimer?.cancel();
     _tts.stop();
     super.dispose();
+  }
+
+  /// 자물쇠를 2초 눌렀을 때만 풀린다.
+  void _unlockScreen() {
+    ref.read(flashcardNotifierProvider.notifier).setScreenLocked(false);
+  }
+
+  /// 잠금 상태라는 것을 부모에게 한 번만 알려 준다.
+  void _showLockedHint() {
+    _lockHintTimer?.cancel();
+    if (!mounted) return;
+    setState(() => _showLockHint = true);
+    _lockHintTimer = Timer(const Duration(seconds: 3), () {
+      if (mounted) setState(() => _showLockHint = false);
+    });
   }
 
   FlashcardItem? get _currentItem {
@@ -137,6 +155,9 @@ class _FlashcardScreenState extends ConsumerState<FlashcardScreen> {
         _lastSpokenIndex = -1;
         _scheduleAuto();
       }
+      if (previous?.isScreenLocked == false && next.isScreenLocked) {
+        _showLockedHint();
+      }
     });
 
     final item = _currentItem;
@@ -144,116 +165,174 @@ class _FlashcardScreenState extends ConsumerState<FlashcardScreen> {
     final index = total == 0 ? 0 : state.currentIndex.clamp(0, total - 1);
     final category = _currentCategory(core, state.categoryPath, isKor);
 
-    return Scaffold(
-      backgroundColor: BoardColors.paper,
-      body: SafeArea(
-        bottom: false,
-        child: Column(
-          children: [
-            Padding(
-              padding: const EdgeInsets.fromLTRB(14, 6, 14, 8),
-              child: Row(
+    return PopScope(
+      canPop: !state.isScreenLocked,
+      onPopInvokedWithResult: (didPop, result) {
+        if (!didPop) _showLockedHint();
+      },
+      child: Scaffold(
+        backgroundColor: BoardColors.paper,
+        body: SafeArea(
+          bottom: false,
+          child: Stack(
+            children: [
+              Column(
                 children: [
-                  CircleButton(
-                    icon: Icons.arrow_back_rounded,
-                    tooltip: isKor ? '뒤로' : 'Back',
-                    onTap: () => context.pop(),
-                  ),
-                  const SizedBox(width: 10),
+                  if (!state.isFullScreen)
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(14, 6, 14, 8),
+                      child: Row(
+                        children: [
+                          CircleButton(
+                            icon: Icons.arrow_back_rounded,
+                            tooltip: isKor ? '뒤로' : 'Back',
+                            onTap: () => context.pop(),
+                          ),
+                          const SizedBox(width: 10),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  category,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: BoardText.h2,
+                                ),
+                                Text(
+                                  total == 0
+                                      ? (isKor ? '카드를 불러오는 중' : 'Loading cards')
+                                      : (isKor
+                                          ? '${index + 1} / $total장'
+                                          : '${index + 1} / $total cards'),
+                                  style: BoardText.caption,
+                                ),
+                              ],
+                            ),
+                          ),
+                          if (!state.isScreenLocked) ...[
+                            LangPill(
+                              isKor: isKor,
+                              onToggle: notifier.toggleLanguage,
+                            ),
+                            const SizedBox(width: 8),
+                            CircleButton(
+                              icon: Icons.tune_rounded,
+                              tooltip: isKor ? '부모 설정' : 'Parent settings',
+                              onTap: _openParentSettings,
+                            ),
+                          ],
+                        ],
+                      ),
+                    ),
                   Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          category,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: BoardText.h2,
-                        ),
-                        Text(
-                          total == 0
-                              ? (isKor ? '카드를 불러오는 중' : 'Loading cards')
-                              : (isKor
-                                  ? '${index + 1} / $total장'
-                                  : '${index + 1} / $total cards'),
-                          style: BoardText.caption,
-                        ),
-                      ],
+                    child: categoriesAsync.when(
+                      loading: () => const _CenteredLoader(),
+                      error: (error, _) => _ErrorView(
+                        isKor: isKor,
+                        onRetry: () => ref.invalidate(categoriesProvider),
+                      ),
+                      data: (_) {
+                        if (item == null) {
+                          return _ErrorView(
+                            isKor: isKor,
+                            onRetry: () => ref.invalidate(categoriesProvider),
+                          );
+                        }
+                        return _CardArea(
+                          item: item,
+                          index: index,
+                          total: total,
+                          state: state,
+                          speaking: _speaking,
+                          locked: state.isScreenLocked,
+                          onTapCard: () => _speakCurrent(force: true),
+                          onNext: _goNext,
+                          onPrevious: _goPrevious,
+                        );
+                      },
                     ),
                   ),
-                  LangPill(isKor: isKor, onToggle: notifier.toggleLanguage),
-                  const SizedBox(width: 8),
-                  CircleButton(
-                    icon: Icons.lock_outline_rounded,
-                    tooltip: isKor ? '부모 설정' : 'Parent settings',
-                    onTap: _openParentSettings,
-                  ),
+                  if (!state.isFullScreen) ...[
+                    const SizedBox(height: 10),
+                    SizedBox(
+                      height: 96,
+                      child: ListView.separated(
+                        scrollDirection: Axis.horizontal,
+                        padding: const EdgeInsets.symmetric(horizontal: 16),
+                        itemCount: core.length,
+                        separatorBuilder: (_, __) => const SizedBox(width: 6),
+                        itemBuilder: (context, i) {
+                          final c = core[i];
+                          final tint = Color(
+                            AppConstants.coreCategoryTints[c.path] ??
+                                0xFFFFF0DC,
+                          );
+                          return CategoryChip(
+                            label: isKor
+                                ? c.korName
+                                : (AppConstants.englishShortNames[c.path] ??
+                                    c.engName),
+                            tint: tint,
+                            selected: c.path == state.categoryPath,
+                            onTap: () {
+                              _lastSpokenIndex = -1;
+                              notifier.selectCategory(c.path,
+                                  categoriesAsync.valueOrNull ?? const []);
+                            },
+                            thumbnail: c.items.isEmpty
+                                ? null
+                                : PhotoImage(
+                                    url: c.items.first.image,
+                                    fit: BoxFit.cover,
+                                  ),
+                          );
+                        },
+                      ),
+                    ),
+                    const SizedBox(height: 6),
+                  ],
                 ],
               ),
-            ),
-            Expanded(
-              child: categoriesAsync.when(
-                loading: () => const _CenteredLoader(),
-                error: (error, _) => _ErrorView(
-                  isKor: isKor,
-                  onRetry: () => ref.invalidate(categoriesProvider),
+              // 잠금 중에는 아이 손가락이 화면 어디에도 닿지 않도록 전체를 막는다.
+              if (state.isScreenLocked) ...[
+                Positioned.fill(
+                  child: GestureDetector(
+                    behavior: HitTestBehavior.opaque,
+                    onTap: () {},
+                    onHorizontalDragUpdate: (_) {},
+                    onVerticalDragUpdate: (_) {},
+                    child: const SizedBox.expand(),
+                  ),
                 ),
-                data: (_) {
-                  if (item == null) {
-                    return _ErrorView(
-                      isKor: isKor,
-                      onRetry: () => ref.invalidate(categoriesProvider),
-                    );
-                  }
-                  return _CardArea(
-                    item: item,
-                    index: index,
-                    total: total,
-                    state: state,
-                    speaking: _speaking,
-                    onTapCard: () => _speakCurrent(force: true),
-                    onNext: _goNext,
-                    onPrevious: _goPrevious,
-                  );
-                },
-              ),
-            ),
-            const SizedBox(height: 10),
-            SizedBox(
-              height: 96,
-              child: ListView.separated(
-                scrollDirection: Axis.horizontal,
-                padding: const EdgeInsets.symmetric(horizontal: 16),
-                itemCount: core.length,
-                separatorBuilder: (_, __) => const SizedBox(width: 6),
-                itemBuilder: (context, i) {
-                  final c = core[i];
-                  final tint = Color(
-                    AppConstants.coreCategoryTints[c.path] ?? 0xFFFFF0DC,
-                  );
-                  return CategoryChip(
-                    label: isKor
-                        ? c.korName
-                        : (AppConstants.englishShortNames[c.path] ?? c.engName),
-                    tint: tint,
-                    selected: c.path == state.categoryPath,
-                    onTap: () {
-                      _lastSpokenIndex = -1;
-                      notifier.selectCategory(
-                          c.path, categoriesAsync.valueOrNull ?? const []);
-                    },
-                    thumbnail: c.items.isEmpty
-                        ? null
-                        : PhotoImage(
-                            url: c.items.first.image,
-                            fit: BoxFit.cover,
-                          ),
-                  );
-                },
-              ),
-            ),
-            const SizedBox(height: 6),
-          ],
+                Positioned(
+                  top: 8,
+                  right: 14,
+                  child: _HoldToUnlockButton(
+                    isKor: isKor,
+                    onUnlocked: _unlockScreen,
+                  ),
+                ),
+                if (_showLockHint)
+                  Positioned(
+                    left: 16,
+                    right: 16,
+                    bottom: 18,
+                    child: _LockHintBanner(isKor: isKor),
+                  ),
+              ],
+              if (!state.isScreenLocked && state.isFullScreen)
+                Positioned(
+                  top: 8,
+                  right: 14,
+                  child: CircleButton(
+                    icon: Icons.fullscreen_exit_rounded,
+                    tooltip: isKor ? '전체화면 끄기' : 'Exit fullscreen',
+                    onTap: () => notifier.setFullScreen(false),
+                  ),
+                ),
+            ],
+          ),
         ),
       ),
     );
@@ -282,6 +361,7 @@ class _CardArea extends StatefulWidget {
   final int total;
   final FlashcardState state;
   final bool speaking;
+  final bool locked;
   final VoidCallback onTapCard;
   final VoidCallback onNext;
   final VoidCallback onPrevious;
@@ -292,6 +372,7 @@ class _CardArea extends StatefulWidget {
     required this.total,
     required this.state,
     required this.speaking,
+    required this.locked,
     required this.onTapCard,
     required this.onNext,
     required this.onPrevious,
@@ -305,6 +386,7 @@ class _CardAreaState extends State<_CardArea> {
   int _direction = 1;
 
   void _handleSwipe(DragEndDetails details) {
+    if (widget.locked) return;
     final velocity = details.primaryVelocity ?? 0;
     if (velocity < -120) {
       _direction = 1;
@@ -328,7 +410,7 @@ class _CardAreaState extends State<_CardArea> {
             child: Stack(
               children: [
                 GestureDetector(
-                  onTap: widget.onTapCard,
+                  onTap: widget.locked ? null : widget.onTapCard,
                   onHorizontalDragEnd: _handleSwipe,
                   child: AnimatedSwitcher(
                     duration: const Duration(milliseconds: 280),
@@ -356,7 +438,7 @@ class _CardAreaState extends State<_CardArea> {
                     ),
                   ),
                 ),
-                if (widget.total > 1) ...[
+                if (widget.total > 1 && !widget.locked) ...[
                   Positioned(
                     left: 8,
                     top: 0,
@@ -640,7 +722,7 @@ class _ErrorView extends StatelessWidget {
   }
 }
 
-/// 부모 설정 바텀시트: 자동 넘김, 간격, 셔플, 글자 숨김, 소리.
+/// 부모 설정 바텀시트: 아이 모드(화면 잠금·전체화면), 카드 넘김, 글자와 소리.
 class _ParentSettingsSheet extends ConsumerWidget {
   const _ParentSettingsSheet();
 
@@ -651,86 +733,161 @@ class _ParentSettingsSheet extends ConsumerWidget {
     final categories = ref.read(categoriesProvider).valueOrNull ?? const [];
     final isKor = state.isKor;
 
+    void close() => Navigator.of(context).pop();
+
     return Container(
+      constraints: BoxConstraints(
+        maxHeight: MediaQuery.sizeOf(context).height * 0.88,
+      ),
       decoration: const BoxDecoration(
         color: BoardColors.paper,
         borderRadius: BorderRadius.vertical(top: Radius.circular(28)),
       ),
-      padding: const EdgeInsets.fromLTRB(20, 10, 20, 20),
       child: SafeArea(
         top: false,
         child: Column(
           mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Center(
-              child: Container(
-                width: 44,
-                height: 4,
-                decoration: BoxDecoration(
-                  color: BoardColors.line,
-                  borderRadius: BorderRadius.circular(99),
+            const SizedBox(height: 10),
+            Container(
+              width: 44,
+              height: 4,
+              decoration: BoxDecoration(
+                color: BoardColors.line,
+                borderRadius: BorderRadius.circular(99),
+              ),
+            ),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(20, 14, 20, 0),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    isKor ? '부모 설정' : 'Parent settings',
+                    style: BoardText.h2,
+                  ),
+                  const SizedBox(height: 2),
+                  Text(
+                    isKor
+                        ? '아이에게 맞게 카드를 조절해 주세요'
+                        : 'Tune the cards for your child',
+                    style: BoardText.caption,
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(height: 14),
+            Flexible(
+              child: SingleChildScrollView(
+                padding: const EdgeInsets.fromLTRB(20, 0, 20, 4),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    _SectionLabel(isKor ? '아이 모드' : 'Child mode'),
+                    IntrinsicHeight(
+                      child: Row(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          Expanded(
+                            child: _ModeCard(
+                              icon: Icons.lock_rounded,
+                              tint: BoardColors.apricot,
+                              title: isKor ? '화면 터치 잠금' : 'Touch lock',
+                              subtitle: isKor
+                                  ? '자물쇠를 2초 누르면 풀려요'
+                                  : 'Hold the lock 2s to unlock',
+                              onTap: () {
+                                notifier.setScreenLocked(true);
+                                close();
+                              },
+                            ),
+                          ),
+                          const SizedBox(width: 10),
+                          Expanded(
+                            child: _ModeCard(
+                              icon: Icons.fullscreen_rounded,
+                              tint: BoardColors.sky,
+                              title: isKor ? '전체화면 모드' : 'Fullscreen',
+                              subtitle: isKor
+                                  ? '메뉴를 숨기고 그림에 집중'
+                                  : 'Hide menus, just the picture',
+                              onTap: () {
+                                notifier.setFullScreen(true);
+                                close();
+                              },
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(height: 18),
+                    _SectionLabel(isKor ? '카드 넘김' : 'Card flow'),
+                    _SettingsGroup(
+                      children: [
+                        _SwitchRow(
+                          label: isKor ? '자동 넘김' : 'Auto play',
+                          value: state.isAutoPlay,
+                          onChanged: (_) => notifier.toggleAutoPlay(),
+                        ),
+                        const _GroupDivider(),
+                        _IntervalRow(
+                          isKor: isKor,
+                          value: state.intervalSeconds,
+                          enabled: state.isAutoPlay,
+                          onChanged: notifier.setInterval,
+                        ),
+                        const _GroupDivider(),
+                        _SwitchRow(
+                          label: isKor ? '카드 섞기' : 'Shuffle',
+                          value: state.isRandom,
+                          onChanged: (_) => notifier.toggleRandom(categories),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 18),
+                    _SectionLabel(isKor ? '글자와 소리' : 'Word & sound'),
+                    _SettingsGroup(
+                      children: [
+                        _SwitchRow(
+                          label: isKor ? '글자 숨기기' : 'Hide the word',
+                          subtitle: isKor
+                              ? '그림만 보여 주고 단어는 가려요'
+                              : 'Show the picture only',
+                          value: state.hideWord,
+                          onChanged: (_) => notifier.toggleHideWord(),
+                        ),
+                        const _GroupDivider(),
+                        _SwitchRow(
+                          label: isKor ? '발음 소리' : 'Voice',
+                          subtitle: isKor
+                              ? '카드를 누르면 단어를 읽어 줘요'
+                              : 'Tap the card to hear the word',
+                          value: state.isTtsEnabled,
+                          onChanged: (_) => notifier.toggleTts(),
+                        ),
+                      ],
+                    ),
+                  ],
                 ),
               ),
             ),
-            const SizedBox(height: 16),
-            Row(
-              children: [
-                const Icon(Icons.lock_outline_rounded,
-                    size: 18, color: BoardColors.inkSoft),
-                const SizedBox(width: 8),
-                Text(isKor ? '부모 설정' : 'Parent settings', style: BoardText.h2),
-              ],
-            ),
-            const SizedBox(height: 4),
-            Text(
-              isKor
-                  ? '아이에게 맞게 카드 넘김을 조절해 주세요'
-                  : 'Tune the card flow for your child',
-              style: BoardText.caption,
-            ),
-            const SizedBox(height: 14),
-            _SwitchRow(
-              label: isKor ? '자동 넘김' : 'Auto play',
-              value: state.isAutoPlay,
-              onChanged: (_) => notifier.toggleAutoPlay(),
-            ),
-            _IntervalRow(
-              isKor: isKor,
-              value: state.intervalSeconds,
-              enabled: state.isAutoPlay,
-              onChanged: notifier.setInterval,
-            ),
-            _SwitchRow(
-              label: isKor ? '카드 섞기' : 'Shuffle',
-              value: state.isRandom,
-              onChanged: (_) => notifier.toggleRandom(categories),
-            ),
-            _SwitchRow(
-              label: isKor ? '글자 숨기기' : 'Hide the word',
-              value: state.hideWord,
-              onChanged: (_) => notifier.toggleHideWord(),
-            ),
-            _SwitchRow(
-              label: isKor ? '발음 소리' : 'Voice',
-              value: state.isTtsEnabled,
-              onChanged: (_) => notifier.toggleTts(),
-            ),
-            const SizedBox(height: 10),
-            GestureDetector(
-              onTap: () => Navigator.of(context).pop(),
-              behavior: HitTestBehavior.opaque,
-              child: Container(
-                width: double.infinity,
-                padding: const EdgeInsets.symmetric(vertical: 14),
-                decoration: BoxDecoration(
-                  color: BoardColors.ink,
-                  borderRadius: BorderRadius.circular(16),
-                ),
-                child: Text(
-                  isKor ? '닫기' : 'Close',
-                  textAlign: TextAlign.center,
-                  style: const TextStyle(color: Colors.white, fontSize: 15),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(20, 10, 20, 14),
+              child: GestureDetector(
+                onTap: close,
+                behavior: HitTestBehavior.opaque,
+                child: Container(
+                  width: double.infinity,
+                  padding: const EdgeInsets.symmetric(vertical: 14),
+                  decoration: BoxDecoration(
+                    color: BoardColors.ink,
+                    borderRadius: BorderRadius.circular(16),
+                  ),
+                  child: Text(
+                    isKor ? '닫기' : 'Close',
+                    textAlign: TextAlign.center,
+                    style: const TextStyle(color: Colors.white, fontSize: 15),
+                  ),
                 ),
               ),
             ),
@@ -741,8 +898,118 @@ class _ParentSettingsSheet extends ConsumerWidget {
   }
 }
 
+/// 설정 묶음 위에 붙는 작은 제목.
+class _SectionLabel extends StatelessWidget {
+  final String text;
+
+  const _SectionLabel(this.text);
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(4, 0, 4, 6),
+      child: Text(
+        text,
+        style: const TextStyle(
+          fontSize: 12,
+          color: BoardColors.inkSoft,
+          letterSpacing: 0.2,
+        ),
+      ),
+    );
+  }
+}
+
+/// 흰 종이 카드 하나에 설정 줄을 묶는다.
+class _SettingsGroup extends StatelessWidget {
+  final List<Widget> children;
+
+  const _SettingsGroup({required this.children});
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 2),
+      decoration: BoardTheme.surface(radius: 20),
+      child: Column(children: children),
+    );
+  }
+}
+
+class _GroupDivider extends StatelessWidget {
+  const _GroupDivider();
+
+  @override
+  Widget build(BuildContext context) {
+    return const Divider(height: 1, thickness: 1, color: BoardColors.line);
+  }
+}
+
+/// 화면 잠금 / 전체화면처럼 누르면 바로 실행되는 모드 카드.
+class _ModeCard extends StatelessWidget {
+  final IconData icon;
+  final Color tint;
+  final String title;
+  final String subtitle;
+  final VoidCallback onTap;
+
+  const _ModeCard({
+    required this.icon,
+    required this.tint,
+    required this.title,
+    required this.subtitle,
+    required this.onTap,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Semantics(
+      button: true,
+      child: GestureDetector(
+        onTap: onTap,
+        behavior: HitTestBehavior.opaque,
+        child: Container(
+          padding: const EdgeInsets.fromLTRB(13, 13, 13, 14),
+          decoration: BoardTheme.surface(radius: 20),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Container(
+                width: 38,
+                height: 38,
+                decoration: BoxDecoration(color: tint, shape: BoxShape.circle),
+                child: Icon(icon, size: 20, color: BoardColors.ink),
+              ),
+              const SizedBox(height: 9),
+              Text(
+                title,
+                style: const TextStyle(
+                  fontSize: 15,
+                  height: 1.2,
+                  color: BoardColors.ink,
+                ),
+              ),
+              const SizedBox(height: 3),
+              Text(
+                subtitle,
+                maxLines: 2,
+                style: const TextStyle(
+                  fontSize: 11,
+                  height: 1.3,
+                  color: BoardColors.inkFaint,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
 class _SwitchRow extends StatelessWidget {
   final String label;
+  final String? subtitle;
   final bool value;
   final ValueChanged<bool> onChanged;
 
@@ -750,15 +1017,34 @@ class _SwitchRow extends StatelessWidget {
     required this.label,
     required this.value,
     required this.onChanged,
+    this.subtitle,
   });
 
   @override
   Widget build(BuildContext context) {
     return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 2),
+      padding: const EdgeInsets.symmetric(vertical: 3),
       child: Row(
         children: [
-          Expanded(child: Text(label, style: BoardText.title)),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(label, style: BoardText.title.copyWith(fontSize: 15.5)),
+                if (subtitle != null) ...[
+                  const SizedBox(height: 1),
+                  Text(
+                    subtitle!,
+                    style: const TextStyle(
+                      fontSize: 11.5,
+                      height: 1.3,
+                      color: BoardColors.inkFaint,
+                    ),
+                  ),
+                ],
+              ],
+            ),
+          ),
           Switch(
             value: value,
             onChanged: onChanged,
@@ -789,13 +1075,14 @@ class _IntervalRow extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 6),
+      padding: const EdgeInsets.symmetric(vertical: 8),
       child: Row(
         children: [
           Expanded(
             child: Text(
               isKor ? '넘김 간격' : 'Interval',
               style: BoardText.title.copyWith(
+                fontSize: 15.5,
                 color: enabled ? BoardColors.ink : BoardColors.inkFaint,
               ),
             ),
@@ -820,7 +1107,7 @@ class _IntervalRow extends StatelessWidget {
                         borderRadius: BorderRadius.circular(999),
                       ),
                       child: Text(
-                        '$sec초',
+                        isKor ? '$sec초' : '${sec}s',
                         style: TextStyle(
                           fontSize: 12.5,
                           color: value == sec
@@ -833,6 +1120,160 @@ class _IntervalRow extends StatelessWidget {
                     ),
                   ),
               ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// 잠긴 화면 위에 남는 유일한 버튼. 2초 동안 누르고 있어야 풀린다.
+class _HoldToUnlockButton extends StatefulWidget {
+  final bool isKor;
+  final VoidCallback onUnlocked;
+
+  const _HoldToUnlockButton({required this.isKor, required this.onUnlocked});
+
+  @override
+  State<_HoldToUnlockButton> createState() => _HoldToUnlockButtonState();
+}
+
+class _HoldToUnlockButtonState extends State<_HoldToUnlockButton>
+    with SingleTickerProviderStateMixin {
+  static const Duration _holdDuration = Duration(seconds: 2);
+
+  late final AnimationController _controller = AnimationController(
+    vsync: this,
+    duration: _holdDuration,
+  )..addStatusListener((status) {
+      if (status == AnimationStatus.completed) widget.onUnlocked();
+    });
+
+  bool _holding = false;
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  void _startHold() {
+    if (_holding) return;
+    setState(() => _holding = true);
+    _controller.forward(from: 0);
+  }
+
+  void _endHold() {
+    if (_controller.value >= 1) return;
+    setState(() => _holding = false);
+    _controller.reverse();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onTapDown: (_) => _startHold(),
+      onTapUp: (_) => _endHold(),
+      onTapCancel: _endHold,
+      child: AnimatedBuilder(
+        animation: _controller,
+        builder: (context, _) {
+          final progress = _controller.value;
+          final label = progress > 0
+              ? (widget.isKor ? '계속 누르세요' : 'Keep holding')
+              : (widget.isKor ? '2초 눌러 해제' : 'Hold 2s');
+          return Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              SizedBox(
+                width: 54,
+                height: 54,
+                child: Stack(
+                  alignment: Alignment.center,
+                  children: [
+                    SizedBox.expand(
+                      child: CircularProgressIndicator(
+                        value: progress,
+                        strokeWidth: 4,
+                        color: BoardColors.orange,
+                        backgroundColor: BoardColors.card,
+                      ),
+                    ),
+                    Container(
+                      width: 40,
+                      height: 40,
+                      decoration: const BoxDecoration(
+                        color: BoardColors.orange,
+                        shape: BoxShape.circle,
+                      ),
+                      child: const Icon(
+                        Icons.lock_rounded,
+                        size: 20,
+                        color: Colors.white,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(height: 3),
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                decoration: BoxDecoration(
+                  color: Colors.white.withValues(alpha: 0.94),
+                  borderRadius: BorderRadius.circular(999),
+                  border: Border.all(color: BoardColors.line),
+                ),
+                child: Text(
+                  label,
+                  style: const TextStyle(
+                    fontSize: 10.5,
+                    color: BoardColors.inkSoft,
+                  ),
+                ),
+              ),
+            ],
+          );
+        },
+      ),
+    );
+  }
+}
+
+/// 잠금이 켜졌다는 것을 부모에게 잠깐 알려 주는 안내 띠.
+class _LockHintBanner extends StatelessWidget {
+  final bool isKor;
+
+  const _LockHintBanner({required this.isKor});
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+      decoration: BoxDecoration(
+        color: Colors.white.withValues(alpha: 0.96),
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: BoardColors.line, width: 2),
+        boxShadow: [
+          BoxShadow(
+            color: BoardColors.ink.withValues(alpha: 0.06),
+            offset: const Offset(0, 3),
+          ),
+        ],
+      ),
+      child: Row(
+        mainAxisAlignment: MainAxisAlignment.center,
+        children: [
+          const Icon(Icons.lock_rounded,
+              size: 16, color: BoardColors.orangeDeep),
+          const SizedBox(width: 8),
+          Flexible(
+            child: Text(
+              isKor
+                  ? '화면 잠금 중 · 자물쇠를 2초 누르면 풀려요'
+                  : 'Screen locked · hold the lock for 2s',
+              style: const TextStyle(fontSize: 12, color: BoardColors.inkSoft),
             ),
           ),
         ],

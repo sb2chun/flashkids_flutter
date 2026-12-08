@@ -51,6 +51,12 @@ class FlashcardState {
   final List<FlashcardItem> items;
   final int quizOptionCount;
 
+  /// 화면 터치 잠금(아기 오터치 방지). 앱을 껐다 켜면 풀린다.
+  final bool isScreenLocked;
+
+  /// 전체화면 모드(상단 바·하단 카테고리 칩 숨김). 앱을 껐다 켜면 풀린다.
+  final bool isFullScreen;
+
   const FlashcardState({
     this.language = 'kor',
     this.categoryPath = 'Animals',
@@ -62,6 +68,8 @@ class FlashcardState {
     this.currentIndex = 0,
     this.items = const [],
     this.quizOptionCount = 2,
+    this.isScreenLocked = false,
+    this.isFullScreen = false,
   });
 
   FlashcardState copyWith({
@@ -75,6 +83,8 @@ class FlashcardState {
     int? currentIndex,
     List<FlashcardItem>? items,
     int? quizOptionCount,
+    bool? isScreenLocked,
+    bool? isFullScreen,
   }) {
     return FlashcardState(
       language: language ?? this.language,
@@ -87,6 +97,8 @@ class FlashcardState {
       currentIndex: currentIndex ?? this.currentIndex,
       items: items ?? this.items,
       quizOptionCount: quizOptionCount ?? this.quizOptionCount,
+      isScreenLocked: isScreenLocked ?? this.isScreenLocked,
+      isFullScreen: isFullScreen ?? this.isFullScreen,
     );
   }
 
@@ -199,6 +211,17 @@ class FlashcardNotifier extends StateNotifier<FlashcardState> {
   void setQuizOptionCount(int count) {
     state = state.copyWith(quizOptionCount: count);
     _persist(_prefsQuizOptions, count);
+  }
+
+  /// 화면 터치 잠금. 아이가 스와이프·뒤로가기·카테고리를 건드려도 바뀌지 않는다.
+  /// 앱 재시작 뒤에 잠긴 채로 남지 않도록 저장하지 않는다.
+  void setScreenLocked(bool locked) {
+    state = state.copyWith(isScreenLocked: locked);
+  }
+
+  /// 상단 바와 하단 카테고리 칩을 숨기고 그림에 집중하는 모드.
+  void setFullScreen(bool fullScreen) {
+    state = state.copyWith(isFullScreen: fullScreen);
   }
 
   void setIndex(int index) => state = state.copyWith(currentIndex: index);

@@ -220,12 +220,13 @@ class _QuizScreenState extends ConsumerState<QuizScreen>
       padding: const EdgeInsets.fromLTRB(16, 6, 16, 14),
       child: Column(
         children: [
-          _PromptRow(
+          _PromptBlock(
             prompt: prompt,
+            word: question.answer.wordFor(_state.language),
             isKor: isKor,
             onReplay: _speakPrompt,
           ),
-          const SizedBox(height: 10),
+          const SizedBox(height: 12),
           Expanded(
             child: AnimatedBuilder(
               animation: _shake,
@@ -256,7 +257,7 @@ class _QuizScreenState extends ConsumerState<QuizScreen>
           ),
           const SizedBox(height: 8),
           SizedBox(
-            height: 44,
+            height: 34,
             child: Row(
               mainAxisAlignment: MainAxisAlignment.center,
               children: List.generate(_questions.length, (i) {
@@ -358,54 +359,106 @@ class _TopBar extends StatelessWidget {
   }
 }
 
-class _PromptRow extends StatelessWidget {
+class _PromptBlock extends StatelessWidget {
   final String prompt;
+  final String word;
   final bool isKor;
   final VoidCallback onReplay;
 
-  const _PromptRow({
+  /// 질문 글자는 크게(30sp), 찾을 단어는 포인트 컬러로 강조한다.
+  static const double _fontSize = 30;
+  static const TextStyle _base = TextStyle(
+    fontSize: _fontSize,
+    height: 1.24,
+    color: BoardColors.ink,
+    letterSpacing: -0.5,
+  );
+  static const TextStyle _accent = TextStyle(
+    fontSize: _fontSize,
+    height: 1.24,
+    color: BoardColors.orange,
+    letterSpacing: -0.5,
+  );
+
+  const _PromptBlock({
     required this.prompt,
+    required this.word,
     required this.isKor,
     required this.onReplay,
   });
 
+  /// "키위는 어디 있을까?"에서 "키위"만 주황색으로 칠한다.
+  List<TextSpan> _spans() {
+    if (word.isEmpty) return [TextSpan(text: prompt, style: _base)];
+    final index = prompt.toLowerCase().indexOf(word.toLowerCase());
+    if (index < 0) return [TextSpan(text: prompt, style: _base)];
+    final end = index + word.length;
+    return [
+      if (index > 0) TextSpan(text: prompt.substring(0, index), style: _base),
+      TextSpan(text: prompt.substring(index, end), style: _accent),
+      if (end < prompt.length)
+        TextSpan(text: prompt.substring(end), style: _base),
+    ];
+  }
+
   @override
   Widget build(BuildContext context) {
     return Row(
+      crossAxisAlignment: CrossAxisAlignment.center,
       children: [
         Expanded(
-          child: Text(
-            prompt,
-            style: BoardText.h2.copyWith(fontSize: 20),
+          child: Text.rich(
+            TextSpan(children: _spans()),
             maxLines: 2,
+            overflow: TextOverflow.ellipsis,
           ),
         ),
         const SizedBox(width: 8),
-        GestureDetector(
-          onTap: onReplay,
-          behavior: HitTestBehavior.opaque,
-          child: Container(
-            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+        _ReplayButton(isKor: isKor, onTap: onReplay),
+      ],
+    );
+  }
+}
+
+/// 큼직한 스피커 + '다시 듣기' 라벨. 질문 글자와 겹치지 않게 한 칸을 따로 쓴다.
+class _ReplayButton extends StatelessWidget {
+  final bool isKor;
+  final VoidCallback onTap;
+
+  const _ReplayButton({required this.isKor, required this.onTap});
+
+  @override
+  Widget build(BuildContext context) {
+    return GestureDetector(
+      onTap: onTap,
+      behavior: HitTestBehavior.opaque,
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Container(
+            width: 56,
+            height: 56,
             decoration: BoxDecoration(
               color: BoardColors.apricot,
-              borderRadius: BorderRadius.circular(999),
+              shape: BoxShape.circle,
+              border: Border.all(color: BoardColors.apricotDeep, width: 2),
             ),
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                const Icon(Icons.volume_up_rounded,
-                    size: 17, color: BoardColors.orangeDeep),
-                const SizedBox(width: 5),
-                Text(
-                  isKor ? '다시 듣기' : 'Replay',
-                  style: const TextStyle(
-                      fontSize: 12.5, color: BoardColors.orangeDeep),
-                ),
-              ],
+            child: const Icon(
+              Icons.volume_up_rounded,
+              size: 28,
+              color: BoardColors.orangeDeep,
             ),
           ),
-        ),
-      ],
+          const SizedBox(height: 4),
+          Text(
+            isKor ? '다시 듣기' : 'Replay',
+            style: const TextStyle(
+              fontSize: 11,
+              color: BoardColors.inkSoft,
+            ),
+          ),
+        ],
+      ),
     );
   }
 }

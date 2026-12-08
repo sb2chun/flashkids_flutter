@@ -11,6 +11,8 @@ import 'package:flash_kids/screens/focus_card_screen.dart';
 import 'package:flash_kids/screens/home_screen.dart';
 import 'package:flash_kids/screens/quiz_screen.dart';
 import 'package:flash_kids/services/quiz_builder.dart';
+import 'package:flash_kids/theme/board_theme.dart';
+import 'package:flash_kids/widgets/board_widgets.dart';
 
 List<FlashcardCategory> _fakeCategories() {
   FlashcardItem item(String kor, String eng, String cat) => FlashcardItem(
@@ -158,6 +160,119 @@ void main() {
 
     expect(find.textContaining('어디 있을까?'), findsOneWidget);
     expect(find.text('다시 듣기'), findsOneWidget);
+  });
+
+  testWidgets('부모 설정 시트에서 화면 잠금을 켜면 2초 눌러야 풀린다', (tester) async {
+    SharedPreferences.setMockInitialValues({'fk_autoplay': false});
+    setSurface(tester);
+    await tester.pumpWidget(_wrap(const FlashcardScreen()));
+    await tester.pump(const Duration(milliseconds: 400));
+    await tester.pump(const Duration(milliseconds: 400));
+
+    await tester.tap(find.byIcon(Icons.tune_rounded));
+    await tester.pumpAndSettle();
+    expect(find.text('화면 터치 잠금'), findsOneWidget);
+    expect(find.text('전체화면 모드'), findsOneWidget);
+
+    await tester.tap(find.text('화면 터치 잠금'));
+    await tester.pumpAndSettle();
+    expect(find.text('2초 눌러 해제'), findsOneWidget);
+
+    // 잠금 중에는 카드를 밀어도 넘어가지 않는다.
+    await tester.drag(find.text('사자'), const Offset(-220, 0),
+        warnIfMissed: false);
+    await tester.pumpAndSettle();
+    expect(find.text('1 / 2장'), findsOneWidget);
+
+    // 2초 동안 누르고 있어야 풀린다.
+    final hold = await tester.startGesture(
+      tester.getCenter(find.text('2초 눌러 해제')),
+    );
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.pump(const Duration(milliseconds: 1000));
+    await tester.pump(const Duration(milliseconds: 1000));
+    await hold.up();
+    await tester.pumpAndSettle();
+    expect(find.text('2초 눌러 해제'), findsNothing);
+  });
+
+  testWidgets('전체화면 모드에서는 상단 바와 카테고리 칩이 숨는다', (tester) async {
+    SharedPreferences.setMockInitialValues({'fk_autoplay': false});
+    setSurface(tester);
+    await tester.pumpWidget(_wrap(const FlashcardScreen()));
+    await tester.pump(const Duration(milliseconds: 400));
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(find.byType(CategoryChip), findsWidgets);
+
+    await tester.tap(find.byIcon(Icons.tune_rounded));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('전체화면 모드'));
+    await tester.pumpAndSettle();
+
+    expect(find.byType(CategoryChip), findsNothing);
+    expect(find.text('1 / 2장'), findsNothing);
+
+    await tester.tap(find.byIcon(Icons.fullscreen_exit_rounded));
+    await tester.pumpAndSettle();
+    expect(find.byType(CategoryChip), findsWidgets);
+  });
+
+  testWidgets('그림 찾기 질문은 큰 글자에 단어가 포인트 컬러로 강조된다', (tester) async {
+    setSurface(tester);
+    await tester.pumpWidget(_wrap(const QuizScreen()));
+    await tester.pump(const Duration(milliseconds: 400));
+    await tester.pump(const Duration(milliseconds: 400));
+
+    final promptText = tester.widget<Text>(
+      find.byWidgetPredicate(
+        (w) =>
+            w is Text &&
+            w.textSpan != null &&
+            w.textSpan!.toPlainText().contains('어디 있을까?'),
+      ),
+    );
+    final spans = (promptText.textSpan! as TextSpan).children!.cast<TextSpan>();
+    expect(spans.length, greaterThanOrEqualTo(2));
+    expect(spans.every((s) => s.style!.fontSize! >= 28), isTrue);
+    expect(spans.any((s) => s.style!.color == BoardColors.orange), isTrue);
+  });
+
+  testWidgets('긴 단어 질문도 넘침 없이 두 줄까지 보인다', (tester) async {
+    setSurface(tester);
+    final longCats = [
+      FlashcardCategory(
+        path: 'Animals',
+        korName: '동물',
+        engName: 'Animals',
+        items: [
+          FlashcardItem(
+            korWord: '파라사우롤로푸스',
+            engWord: 'parasaurolophus',
+            image: 'https://example.com/p.png',
+            categoryPath: 'Animals',
+          ),
+          FlashcardItem(
+            korWord: '스테고사우루스',
+            engWord: 'stegosaurus',
+            image: 'https://example.com/s.png',
+            categoryPath: 'Animals',
+          ),
+        ],
+      ),
+    ];
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          categoriesProvider.overrideWith((ref) async => longCats),
+        ],
+        child: const MaterialApp(home: QuizScreen()),
+      ),
+    );
+    await tester.pump(const Duration(milliseconds: 400));
+    await tester.pump(const Duration(milliseconds: 400));
+
+    expect(find.textContaining('어디 있을까?'), findsOneWidget);
+    expect(tester.takeException(), isNull);
   });
 
   testWidgets('앱이 스플래시에서 시작한다', (tester) async {
