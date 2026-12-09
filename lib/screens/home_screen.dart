@@ -5,6 +5,7 @@ import 'package:go_router/go_router.dart';
 import '../providers/flashcard_provider.dart';
 import '../theme/board_theme.dart';
 import '../widgets/board_widgets.dart';
+import '../widgets/play_hub_section.dart';
 
 /// 홈: 곰돌이 인사 + 한글/ENG 토글 + 부모 메뉴, 성장 단계 3대 메뉴.
 class HomeScreen extends ConsumerStatefulWidget {
@@ -47,7 +48,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
         child: SafeArea(
           bottom: false,
           child: ListView(
-            padding: const EdgeInsets.fromLTRB(20, 8, 20, 28),
+            padding: const EdgeInsets.fromLTRB(20, 6, 20, 24),
             children: [
               _Header(
                 isKor: isKor,
@@ -55,7 +56,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
                 onLangToggle: notifier.toggleLanguage,
                 onParentMenu: () => context.push('/parent'),
               ),
-              const SizedBox(height: 22),
+              const SizedBox(height: 14),
               Row(
                 children: [
                   Text(
@@ -73,7 +74,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
                   ),
                 ],
               ),
-              const SizedBox(height: 10),
+              const SizedBox(height: 8),
               _FadeUp(
                 delayMs: 0,
                 child: StageCard(
@@ -87,7 +88,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
                   onTap: () => context.push('/focus'),
                 ),
               ),
-              const SizedBox(height: 12),
+              const SizedBox(height: 10),
               _FadeUp(
                 delayMs: 80,
                 child: StageCard(
@@ -100,7 +101,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
                   onTap: () => context.push('/flashcards'),
                 ),
               ),
-              const SizedBox(height: 12),
+              const SizedBox(height: 10),
               _FadeUp(
                 delayMs: 160,
                 child: StageCard(
@@ -114,9 +115,14 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
                   onTap: () => context.push('/quiz'),
                 ),
               ),
-              const SizedBox(height: 26),
+              const SizedBox(height: 18),
+              _FadeUp(
+                delayMs: 220,
+                child: PlayHubSection(isKor: isKor),
+              ),
+              const SizedBox(height: 16),
               _TipCard(isKor: isKor),
-              const SizedBox(height: 12),
+              const SizedBox(height: 10),
               _ParentHint(isKor: isKor),
             ],
           ),

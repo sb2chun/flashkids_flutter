@@ -9,7 +9,10 @@ import 'screens/flashcard_screen.dart';
 import 'screens/focus_card_screen.dart';
 import 'screens/home_screen.dart';
 import 'screens/parent_screen.dart';
+import 'screens/peekaboo_screen.dart';
+import 'screens/pop_play_screen.dart';
 import 'screens/quiz_screen.dart';
+import 'screens/soothing_sound_screen.dart';
 import 'screens/splash_screen.dart';
 import 'theme/board_theme.dart';
 
@@ -21,6 +24,9 @@ final _router = GoRouter(
     GoRoute(path: '/focus', builder: (_, __) => const FocusCardScreen()),
     GoRoute(path: '/flashcards', builder: (_, __) => const FlashcardScreen()),
     GoRoute(path: '/quiz', builder: (_, __) => const QuizScreen()),
+    GoRoute(path: '/peekaboo', builder: (_, __) => const PeekabooScreen()),
+    GoRoute(path: '/pop', builder: (_, __) => const PopPlayScreen()),
+    GoRoute(path: '/soothing', builder: (_, __) => const SoothingSoundScreen()),
     GoRoute(path: '/parent', builder: (_, __) => const ParentScreen()),
     GoRoute(path: '/detail', builder: (_, __) => const CardDetailScreen()),
     GoRoute(path: '/about', builder: (_, __) => const AboutScreen()),

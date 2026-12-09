@@ -10,11 +10,16 @@ import 'package:flash_kids/providers/flashcard_provider.dart';
 import 'package:flash_kids/screens/flashcard_screen.dart';
 import 'package:flash_kids/screens/focus_card_screen.dart';
 import 'package:flash_kids/screens/home_screen.dart';
+import 'package:flash_kids/screens/peekaboo_screen.dart';
+import 'package:flash_kids/screens/pop_play_screen.dart';
 import 'package:flash_kids/screens/quiz_screen.dart';
+import 'package:flash_kids/screens/soothing_sound_screen.dart';
+import 'package:flash_kids/services/sound_service.dart';
 import 'package:flash_kids/services/quiz_builder.dart';
 import 'package:flash_kids/theme/board_theme.dart';
 import 'package:flash_kids/widgets/board_widgets.dart';
 import 'package:flash_kids/widgets/photo_image.dart';
+import 'package:flash_kids/widgets/pop_particles.dart';
 
 List<FlashcardCategory> _fakeCategories() {
   FlashcardItem item(String kor, String eng, String cat) => FlashcardItem(
@@ -63,6 +68,44 @@ Future<void> _sendLifecycle(WidgetTester tester, String state) async {
     (_) {},
   );
   await tester.pump();
+}
+
+/// 달래기 소리 테스트용 가짜 재생기(실제 오디오 플러그인 없이 호출만 기록).
+class _FakeLoopPlayer implements LoopSoundPlayer {
+  final List<String> played = [];
+  int stopCalls = 0;
+  String? _current;
+
+  @override
+  String? get currentAsset => _current;
+
+  @override
+  Future<void> playLoop(String assetPath) async {
+    played.add(assetPath);
+    _current = assetPath;
+  }
+
+  @override
+  Future<void> stop() async {
+    stopCalls++;
+    _current = null;
+  }
+
+  @override
+  Future<void> setVolume(double volume) async {}
+
+  @override
+  Future<void> dispose() async {}
+}
+
+Widget _wrapWithPlayer(Widget child, _FakeLoopPlayer player) {
+  return ProviderScope(
+    overrides: [
+      loopSoundPlayerProvider.overrideWithValue(player),
+      categoriesProvider.overrideWith((ref) async => _fakeCategories()),
+    ],
+    child: MaterialApp(home: child),
+  );
 }
 
 void main() {
@@ -421,5 +464,194 @@ void main() {
     expect(find.text('FlashKids'), findsWidgets);
     await tester.pump(const Duration(seconds: 2));
     await tester.pump(const Duration(seconds: 1));
+  });
+
+  // ------------------------------------------------------------ 신규 3대 기능
+  testWidgets('홈 하단에 아기 놀이 & 달래기 3분할 카드가 보인다', (tester) async {
+    setSurface(tester);
+    await tester.pumpWidget(_wrap(const HomeScreen()));
+    await tester.pump(const Duration(milliseconds: 700));
+
+    expect(find.text('아기 놀이 & 달래기'), findsOneWidget);
+    expect(find.text('까꿍 놀이'), findsOneWidget);
+    expect(find.text('톡톡 놀이'), findsOneWidget);
+    expect(find.text('달래기 소리'), findsOneWidget);
+    expect(find.text('0~18개월'), findsOneWidget);
+    expect(find.text('톡 누르면 까꿍!'), findsOneWidget);
+    expect(find.text('방울·별·꽃 팡팡!'), findsOneWidget);
+    expect(find.text('쉬~·빗소리·오르골'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('까꿍 놀이: 화면을 누르면 친구가 나타나고 잠시 뒤 다음 친구가 준비된다',
+      (tester) async {
+    setSurface(tester);
+    await tester.pumpWidget(_wrap(const PeekabooScreen()));
+    await tester.pump(const Duration(milliseconds: 300));
+
+    expect(find.text('까꿍 놀이'), findsOneWidget);
+    expect(find.text('화면을 톡 눌러 보세요'), findsOneWidget);
+
+    // 닫힌 상태에서는 친구 이름표가 흐리게 숨어 있다.
+    double nameOpacity(String name) {
+      final opacity = tester.widget<Opacity>(
+        find
+            .ancestor(of: find.text(name), matching: find.byType(Opacity))
+            .first,
+      );
+      return opacity.opacity;
+    }
+
+    expect(nameOpacity('강아지'), 0);
+
+    await tester.tap(find.byKey(const ValueKey('peekaboo-stage')));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(find.text('강아지'), findsOneWidget);
+    expect(nameOpacity('강아지'), greaterThan(0.9));
+
+    // 2.5초 뒤에는 스스로 닫히고 다음 친구가 기다린다.
+    await tester.pump(const Duration(seconds: 3));
+    await tester.pump(const Duration(milliseconds: 400));
+    await tester.pump(const Duration(milliseconds: 400));
+    await tester.tap(find.byKey(const ValueKey('peekaboo-stage')));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(find.text('고양이'), findsOneWidget);
+  });
+
+  testWidgets('까꿍 놀이: 영어 모드에서는 영어 이름과 인사가 나온다', (tester) async {
+    setSurface(tester);
+    await tester.pumpWidget(_wrap(const PeekabooScreen()));
+    await tester.pump(const Duration(milliseconds: 300));
+
+    await tester.tap(find.text('ENG'));
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(find.text('Peekaboo'), findsOneWidget);
+
+    await tester.tap(find.byKey(const ValueKey('peekaboo-stage')));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(find.text('Puppy'), findsOneWidget);
+  });
+
+  testWidgets('톡톡 놀이: 누르면 여러 모양의 파티클이 터지고 잠시 뒤 스스로 멈춘다',
+      (tester) async {
+    setSurface(tester);
+    await tester.pumpWidget(_wrap(const PopPlayScreen()));
+    await tester.pump(const Duration(milliseconds: 300));
+
+    final stage = find.byKey(const ValueKey('pop-stage'));
+    expect(stage, findsOneWidget);
+
+    PopStagePainter painter() =>
+        tester.widget<CustomPaint>(stage).painter! as PopStagePainter;
+
+    expect(painter().system.particles, isEmpty);
+
+    await tester.tap(stage);
+    await tester.pump(const Duration(milliseconds: 16));
+    final particles = painter().system.particles;
+    expect(particles.length, greaterThan(6));
+    // 한 번 터뜨릴 때 모양이 하나로 고정되지 않고 섞여 나온다.
+    expect(particles.map((p) => p.shape).toSet().length, greaterThan(1));
+
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(painter().system.particles, isNotEmpty);
+
+    // 수명이 다하면 파티클이 모두 사라져 프레임을 멈춘다.
+    await tester.pump(const Duration(seconds: 3));
+    await tester.pump(const Duration(seconds: 2));
+    expect(painter().system.particles, isEmpty);
+  });
+
+  testWidgets('톡톡 놀이: 테마 칩을 바꾸면 그 모양만 나온다', (tester) async {
+    setSurface(tester);
+    await tester.pumpWidget(_wrap(const PopPlayScreen()));
+    await tester.pump(const Duration(milliseconds: 300));
+
+    await tester.tap(find.text('꽃·하트'));
+    await tester.pump(const Duration(milliseconds: 200));
+
+    final stage = find.byKey(const ValueKey('pop-stage'));
+    await tester.tap(stage);
+    await tester.pump(const Duration(milliseconds: 16));
+
+    final painter = tester.widget<CustomPaint>(stage).painter! as PopStagePainter;
+    final shapes = painter.system.particles.map((p) => p.shape).toSet();
+    expect(shapes, isNotEmpty);
+    expect(
+      shapes.every((s) => s == PopShape.petal || s == PopShape.heart),
+      isTrue,
+    );
+  });
+
+  testWidgets('달래기 소리: 카드를 누르면 루프 재생되고 정지 버튼으로 멈춘다', (tester) async {
+    final player = _FakeLoopPlayer();
+    setSurface(tester);
+    await tester.pumpWidget(_wrapWithPlayer(const SoothingSoundScreen(), player));
+    await tester.pump(const Duration(milliseconds: 300));
+
+    expect(find.text('달래기 소리'), findsOneWidget);
+    expect(find.text('쉬~ 소리'), findsOneWidget);
+    expect(find.text('부드러운 빗소리'), findsOneWidget);
+    expect(find.text('오르골 자장가'), findsOneWidget);
+    expect(find.text('엄마 심장박동'), findsOneWidget);
+    expect(player.played, isEmpty);
+
+    await tester.tap(find.text('부드러운 빗소리'));
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(player.played, ['assets/sounds/rain.wav']);
+    expect(find.text('재생 중'), findsOneWidget);
+
+    await tester.tap(find.byKey(const ValueKey('soothing-stop')));
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(player.stopCalls, 1);
+    expect(find.text('재생 중'), findsNothing);
+  });
+
+  testWidgets('달래기 소리: 15분 타이머를 고르면 남은 시간이 줄어들고 0이 되면 멈춘다',
+      (tester) async {
+    final player = _FakeLoopPlayer();
+    setSurface(tester);
+    await tester.pumpWidget(_wrapWithPlayer(const SoothingSoundScreen(), player));
+    await tester.pump(const Duration(milliseconds: 300));
+
+    await tester.tap(find.text('15분'));
+    await tester.pump(const Duration(milliseconds: 200));
+    await tester.tap(find.text('쉬~ 소리'));
+    await tester.pump(const Duration(milliseconds: 300));
+
+    expect(player.played, ['assets/sounds/shush.wav']);
+    expect(find.textContaining('15:00'), findsOneWidget);
+
+    await tester.pump(const Duration(seconds: 1));
+    expect(find.textContaining('14:59'), findsOneWidget);
+
+    // 남은 시간이 다 되면 스스로 멈춘다(타이머를 1초 간격으로 당겨 확인).
+    await tester.pump(const Duration(minutes: 15));
+    await tester.pump(const Duration(seconds: 1));
+    expect(player.stopCalls, greaterThanOrEqualTo(1));
+    expect(find.text('재생 중'), findsNothing);
+  });
+
+  testWidgets('달래기 소리: 수면 모드로 화면을 어둡게 하고 다시 밝힌다', (tester) async {
+    final player = _FakeLoopPlayer();
+    setSurface(tester);
+    await tester.pumpWidget(_wrapWithPlayer(const SoothingSoundScreen(), player));
+    await tester.pump(const Duration(milliseconds: 300));
+
+    expect(find.byIcon(Icons.brightness_3_rounded), findsOneWidget);
+    await tester.tap(find.byIcon(Icons.brightness_3_rounded));
+    await tester.pump(const Duration(milliseconds: 600));
+    expect(find.byIcon(Icons.brightness_5_rounded), findsOneWidget);
+
+    // 어두워진 화면은 아무 곳이나 눌러도 다시 밝아진다.
+    await tester.tap(find.text('화면을 누르면 밝아져요'));
+    await tester.pump(const Duration(milliseconds: 600));
+    expect(find.byIcon(Icons.brightness_3_rounded), findsOneWidget);
   });
 }

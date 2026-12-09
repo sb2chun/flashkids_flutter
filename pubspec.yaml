@@ -19,6 +19,9 @@ dependencies:
   # TTS
   flutter_tts: ^4.0.2
 
+  # 달래기 소리 · 톡톡 효과음 재생
+  just_audio: ^0.10.6
+
   # 로컬 저장소 (캐시)
   shared_preferences: ^2.2.3
 
@@ -41,6 +44,8 @@ flutter:
   uses-material-design: true
   assets:
     - assets/images/
+    - assets/images/peekaboo/
+    - assets/sounds/
     - assets/fonts/
 
   fonts:
