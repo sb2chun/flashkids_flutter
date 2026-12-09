@@ -1,4 +1,5 @@
 import 'package:material_ui/material_ui.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -13,6 +14,7 @@ import 'package:flash_kids/screens/quiz_screen.dart';
 import 'package:flash_kids/services/quiz_builder.dart';
 import 'package:flash_kids/theme/board_theme.dart';
 import 'package:flash_kids/widgets/board_widgets.dart';
+import 'package:flash_kids/widgets/photo_image.dart';
 
 List<FlashcardCategory> _fakeCategories() {
   FlashcardItem item(String kor, String eng, String cat) => FlashcardItem(
@@ -51,6 +53,16 @@ Widget _wrap(Widget child) {
     ],
     child: MaterialApp(home: child),
   );
+}
+
+/// 앱이 백그라운드로 가거나 돌아오는 상황을 테스트에서 흥내 낸다.
+Future<void> _sendLifecycle(WidgetTester tester, String state) async {
+  await tester.binding.defaultBinaryMessenger.handlePlatformMessage(
+    'flutter/lifecycle',
+    const StringCodec().encodeMessage(state),
+    (_) {},
+  );
+  await tester.pump();
 }
 
 void main() {
@@ -108,6 +120,37 @@ void main() {
       );
       expect(quizPrompt(item, 'kor'), '사자는 어디 있을까?');
       expect(quizPrompt(item, 'eng'), 'Where is the lion?');
+    });
+
+    test('보기 수를 바꿔도 문제와 정답은 그대로 둔 채 보기만 바뀐다', () {
+      final questions = buildQuiz(
+        categories: _fakeCategories(),
+        optionCount: 2,
+        questionCount: 4,
+      );
+      final resized = resizeQuizOptions(
+        questions: questions,
+        categories: _fakeCategories(),
+        optionCount: 3,
+      );
+      expect(resized.length, questions.length);
+      for (var i = 0; i < resized.length; i++) {
+        expect(resized[i].answer.korWord, questions[i].answer.korWord);
+        expect(resized[i].options.length, 3);
+        expect(
+          resized[i].options.any((o) => o.korWord == resized[i].answer.korWord),
+          isTrue,
+        );
+      }
+
+      final shrunk = resizeQuizOptions(
+        questions: resized,
+        categories: _fakeCategories(),
+        optionCount: 2,
+      );
+      for (final q in shrunk) {
+        expect(q.options.length, 2);
+      }
     });
   });
 
@@ -273,6 +316,101 @@ void main() {
 
     expect(find.textContaining('어디 있을까?'), findsOneWidget);
     expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('카드 위 재생/일시정지 버튼으로 자동 넘김을 멈추고 다시 켠다', (tester) async {
+    SharedPreferences.setMockInitialValues({'fk_autoplay': true, 'fk_interval': 3});
+    setSurface(tester);
+    await tester.pumpWidget(_wrap(const FlashcardScreen()));
+    await tester.pump(const Duration(milliseconds: 400));
+    await tester.pump(const Duration(milliseconds: 400));
+
+    // 처음에는 재생 중이라 일시정지 아이콘이 보인다.
+    expect(find.byIcon(Icons.pause_rounded), findsOneWidget);
+    expect(find.text('1 / 2장'), findsOneWidget);
+
+    await tester.tap(find.byIcon(Icons.pause_rounded));
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(find.byIcon(Icons.play_arrow_rounded), findsOneWidget);
+
+    // 멈춘 뒤에는 시간이 지나도 카드가 넘어가지 않는다.
+    await tester.pump(const Duration(seconds: 7));
+    expect(find.text('1 / 2장'), findsOneWidget);
+
+    // 다시 누르면 자동 넘김이 살아난다.
+    await tester.tap(find.byIcon(Icons.play_arrow_rounded));
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(find.byIcon(Icons.pause_rounded), findsOneWidget);
+    await tester.pump(const Duration(seconds: 4));
+    expect(find.text('2 / 2장'), findsOneWidget);
+  });
+
+  testWidgets('카드 위 최대화 버튼으로 전체화면에 들어가고 나온다', (tester) async {
+    SharedPreferences.setMockInitialValues({'fk_autoplay': false});
+    setSurface(tester);
+    await tester.pumpWidget(_wrap(const FlashcardScreen()));
+    await tester.pump(const Duration(milliseconds: 400));
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(find.byType(CategoryChip), findsWidgets);
+
+    await tester.tap(find.byIcon(Icons.fullscreen_rounded));
+    await tester.pumpAndSettle();
+    expect(find.byType(CategoryChip), findsNothing);
+
+    await tester.tap(find.byIcon(Icons.fullscreen_exit_rounded));
+    await tester.pumpAndSettle();
+    expect(find.byType(CategoryChip), findsWidgets);
+  });
+
+  testWidgets('하단 카테고리 바는 오른쪽에 더 있다는 힌트를 보여 주고 끝까지 밀면 숨긴다',
+      (tester) async {
+    SharedPreferences.setMockInitialValues({'fk_autoplay': false});
+    setSurface(tester);
+    await tester.pumpWidget(_wrap(const FlashcardScreen()));
+    await tester.pump(const Duration(milliseconds: 400));
+    await tester.pump(const Duration(milliseconds: 400));
+
+    final hint = find.byKey(const ValueKey('category-scroll-hint'));
+    expect(hint, findsOneWidget);
+
+    await tester.drag(find.byType(ListView), const Offset(-600, 0));
+    await tester.pumpAndSettle();
+    expect(hint, findsNothing);
+  });
+
+  testWidgets('앱이 뒤로 가면 자동 넘김이 멈췄다가 돌아오면 다시 돈다', (tester) async {
+    SharedPreferences.setMockInitialValues({'fk_autoplay': true, 'fk_interval': 3});
+    setSurface(tester);
+    await tester.pumpWidget(_wrap(const FlashcardScreen()));
+    await tester.pump(const Duration(milliseconds: 400));
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(find.text('1 / 2장'), findsOneWidget);
+
+    await _sendLifecycle(tester, 'AppLifecycleState.paused');
+    await tester.pump(const Duration(seconds: 8));
+    expect(find.text('1 / 2장'), findsOneWidget);
+
+    await _sendLifecycle(tester, 'AppLifecycleState.resumed');
+    await tester.pump(const Duration(seconds: 4));
+    expect(find.text('2 / 2장'), findsOneWidget);
+  });
+
+  testWidgets('부모 설정에서 보기를 3장으로 바꾸면 지금 문제부터 3장이 된다', (tester) async {
+    SharedPreferences.setMockInitialValues({'fk_quiz_options': 2});
+    setSurface(tester);
+    await tester.pumpWidget(_wrap(const QuizScreen()));
+    await tester.pump(const Duration(milliseconds: 400));
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(find.byType(PhotoImage), findsNWidgets(2));
+
+    await tester.tap(find.byIcon(Icons.tune_rounded));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('3장'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('닫기'));
+    await tester.pumpAndSettle();
+
+    expect(find.byType(PhotoImage), findsNWidgets(3));
   });
 
   testWidgets('앱이 스플래시에서 시작한다', (tester) async {

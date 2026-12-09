@@ -102,6 +102,7 @@ class CategoryChip extends StatelessWidget {
   final Color tint;
   final bool selected;
   final VoidCallback onTap;
+  final double size;
 
   const CategoryChip({
     super.key,
@@ -110,22 +111,24 @@ class CategoryChip extends StatelessWidget {
     required this.selected,
     required this.onTap,
     this.thumbnail,
+    this.size = 78,
   });
 
   @override
   Widget build(BuildContext context) {
+    final circle = size - 12;
     return GestureDetector(
       onTap: onTap,
       behavior: HitTestBehavior.opaque,
       child: SizedBox(
-        width: 78,
+        width: size,
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
             AnimatedContainer(
               duration: const Duration(milliseconds: 160),
-              width: 66,
-              height: 66,
+              width: circle,
+              height: circle,
               padding: const EdgeInsets.all(3),
               decoration: BoxDecoration(
                 color: selected ? BoardColors.orange : Colors.white,

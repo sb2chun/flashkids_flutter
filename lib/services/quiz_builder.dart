@@ -72,3 +72,53 @@ List<QuizQuestion> buildQuiz({
   }
   return questions;
 }
+
+/// 이미 만들어 둔 문제의 보기 수만 바꿔 다시 구성한다.
+/// 정답과 문제 순서는 그대로 두고, 모자라면 같은 카테고리 그림을 채워 넣는다.
+/// 부모 설정에서 2장/3장을 바꿨을 때 지금 풀던 문제에도 바로 적용된다.
+List<QuizQuestion> resizeQuizOptions({
+  required List<QuizQuestion> questions,
+  required List<FlashcardCategory> categories,
+  required int optionCount,
+  Random? random,
+}) {
+  final rng = random ?? Random();
+  final wanted = optionCount < 2 ? 2 : optionCount;
+  final pool = <FlashcardItem>[
+    for (final c in categories) ...c.items.where((i) => i.image.isNotEmpty),
+  ];
+
+  final result = <QuizQuestion>[];
+  for (final q in questions) {
+    final answer = q.answer;
+    final distractors = <FlashcardItem>[
+      for (final option in q.options)
+        if (option.korWord != answer.korWord) option,
+    ];
+
+    if (distractors.length < wanted - 1) {
+      final sameCategory = pool
+          .where((i) =>
+              i.categoryPath == answer.categoryPath &&
+              i.korWord != answer.korWord)
+          .toList()
+        ..shuffle(rng);
+      final others = pool
+          .where((i) =>
+              i.categoryPath != answer.categoryPath &&
+              i.korWord != answer.korWord)
+          .toList()
+        ..shuffle(rng);
+      for (final candidate in [...sameCategory, ...others]) {
+        if (distractors.length >= wanted - 1) break;
+        if (distractors.any((d) => d.korWord == candidate.korWord)) continue;
+        distractors.add(candidate);
+      }
+    }
+
+    final trimmed = distractors.take(wanted - 1).toList();
+    final options = [answer, ...trimmed]..shuffle(rng);
+    result.add(QuizQuestion(answer: answer, options: options));
+  }
+  return result;
+}

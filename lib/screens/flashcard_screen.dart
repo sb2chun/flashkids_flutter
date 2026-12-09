@@ -20,7 +20,8 @@ class FlashcardScreen extends ConsumerStatefulWidget {
   ConsumerState<FlashcardScreen> createState() => _FlashcardScreenState();
 }
 
-class _FlashcardScreenState extends ConsumerState<FlashcardScreen> {
+class _FlashcardScreenState extends ConsumerState<FlashcardScreen>
+    with WidgetsBindingObserver {
   late final TtsService _tts = ref.read(ttsServiceProvider);
   Timer? _autoTimer;
   Timer? _speakTimer;
@@ -29,9 +30,13 @@ class _FlashcardScreenState extends ConsumerState<FlashcardScreen> {
   bool _showLockHint = false;
   Timer? _lockHintTimer;
 
+  /// 앱이 화면 앞에 있는 동안에만 소리를 낸다.
+  bool _foreground = true;
+
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     WidgetsBinding.instance.addPostFrameCallback((_) {
       final notifier = ref.read(flashcardNotifierProvider.notifier);
       notifier.loadSettings();
@@ -44,11 +49,29 @@ class _FlashcardScreenState extends ConsumerState<FlashcardScreen> {
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _autoTimer?.cancel();
     _speakTimer?.cancel();
     _lockHintTimer?.cancel();
     _tts.stop();
     super.dispose();
+  }
+
+  /// 홈으로 내리거나 화면이 꺼지면 읽던 소리를 즉시 멈추고 자동 넘김도 세운다.
+  /// 다시 앞으로 돌아오면 보던 자리에서 자동 넘김을 이어 간다.
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      if (_foreground) return;
+      _foreground = true;
+      _scheduleAuto();
+      return;
+    }
+    _foreground = false;
+    _autoTimer?.cancel();
+    _speakTimer?.cancel();
+    _tts.stop();
+    if (mounted && _speaking) setState(() => _speaking = false);
   }
 
   /// 자물쇠를 2초 눌렀을 때만 풀린다.
@@ -74,6 +97,7 @@ class _FlashcardScreenState extends ConsumerState<FlashcardScreen> {
   }
 
   Future<void> _speakCurrent({bool force = false}) async {
+    if (!_foreground) return;
     final state = ref.read(flashcardNotifierProvider);
     final item = _currentItem;
     if (item == null) return;
@@ -99,15 +123,39 @@ class _FlashcardScreenState extends ConsumerState<FlashcardScreen> {
 
   void _scheduleAuto() {
     _autoTimer?.cancel();
+    if (!_foreground) return;
     final state = ref.read(flashcardNotifierProvider);
     if (!state.isAutoPlay || state.items.length < 2) return;
     _autoTimer = Timer.periodic(
       Duration(seconds: state.intervalSeconds),
       (_) {
-        if (!mounted) return;
+        if (!mounted || !_foreground) return;
         ref.read(flashcardNotifierProvider.notifier).next();
       },
     );
+  }
+
+  /// 재생/일시정지. 멈출 때는 읽던 소리까지 같이 멈추고,
+  /// 다시 누르면 현재 카드를 읽으며 자동 넘김을 다시 시작한다.
+  void _togglePlay() {
+    final notifier = ref.read(flashcardNotifierProvider.notifier);
+    final wasPlaying = ref.read(flashcardNotifierProvider).isAutoPlay;
+    notifier.toggleAutoPlay();
+    _lastSpokenIndex = -1;
+    if (wasPlaying) {
+      _autoTimer?.cancel();
+      _speakTimer?.cancel();
+      _tts.stop();
+      if (mounted && _speaking) setState(() => _speaking = false);
+    } else {
+      _scheduleAuto();
+      _speakCurrent(force: true);
+    }
+  }
+
+  void _toggleFullScreen() {
+    final notifier = ref.read(flashcardNotifierProvider.notifier);
+    notifier.setFullScreen(!ref.read(flashcardNotifierProvider).isFullScreen);
   }
 
   void _goNext() {
@@ -249,46 +297,25 @@ class _FlashcardScreenState extends ConsumerState<FlashcardScreen> {
                           onTapCard: () => _speakCurrent(force: true),
                           onNext: _goNext,
                           onPrevious: _goPrevious,
+                          onTogglePlay: _togglePlay,
+                          onToggleFullScreen: _toggleFullScreen,
                         );
                       },
                     ),
                   ),
                   if (!state.isFullScreen) ...[
                     const SizedBox(height: 10),
-                    SizedBox(
-                      height: 96,
-                      child: ListView.separated(
-                        scrollDirection: Axis.horizontal,
-                        padding: const EdgeInsets.symmetric(horizontal: 16),
-                        itemCount: core.length,
-                        separatorBuilder: (_, __) => const SizedBox(width: 6),
-                        itemBuilder: (context, i) {
-                          final c = core[i];
-                          final tint = Color(
-                            AppConstants.coreCategoryTints[c.path] ??
-                                0xFFFFF0DC,
-                          );
-                          return CategoryChip(
-                            label: isKor
-                                ? c.korName
-                                : (AppConstants.englishShortNames[c.path] ??
-                                    c.engName),
-                            tint: tint,
-                            selected: c.path == state.categoryPath,
-                            onTap: () {
-                              _lastSpokenIndex = -1;
-                              notifier.selectCategory(c.path,
-                                  categoriesAsync.valueOrNull ?? const []);
-                            },
-                            thumbnail: c.items.isEmpty
-                                ? null
-                                : PhotoImage(
-                                    url: c.items.first.image,
-                                    fit: BoxFit.cover,
-                                  ),
-                          );
-                        },
-                      ),
+                    _CategoryBar(
+                      core: core,
+                      isKor: isKor,
+                      selectedPath: state.categoryPath,
+                      onSelect: (path) {
+                        _lastSpokenIndex = -1;
+                        notifier.selectCategory(
+                          path,
+                          categoriesAsync.valueOrNull ?? const [],
+                        );
+                      },
                     ),
                     const SizedBox(height: 6),
                   ],
@@ -321,16 +348,8 @@ class _FlashcardScreenState extends ConsumerState<FlashcardScreen> {
                     child: _LockHintBanner(isKor: isKor),
                   ),
               ],
-              if (!state.isScreenLocked && state.isFullScreen)
-                Positioned(
-                  top: 8,
-                  right: 14,
-                  child: CircleButton(
-                    icon: Icons.fullscreen_exit_rounded,
-                    tooltip: isKor ? '전체화면 끄기' : 'Exit fullscreen',
-                    onTap: () => notifier.setFullScreen(false),
-                  ),
-                ),
+              // 전체화면 끄기 버튼은 카드 위 재생/최대화 버튼 자리에서 그대로 바뀐다.
+              // (잠금 중에는 아이 손가락이 닿지 않도록 카드 버튼 자체가 사라진다.)
             ],
           ),
         ),
@@ -365,6 +384,8 @@ class _CardArea extends StatefulWidget {
   final VoidCallback onTapCard;
   final VoidCallback onNext;
   final VoidCallback onPrevious;
+  final VoidCallback onTogglePlay;
+  final VoidCallback onToggleFullScreen;
 
   const _CardArea({
     required this.item,
@@ -376,6 +397,8 @@ class _CardArea extends StatefulWidget {
     required this.onTapCard,
     required this.onNext,
     required this.onPrevious,
+    required this.onTogglePlay,
+    required this.onToggleFullScreen,
   });
 
   @override
@@ -435,6 +458,9 @@ class _CardAreaState extends State<_CardArea> {
                       state: widget.state,
                       speaking: widget.speaking,
                       onSpeaker: widget.onTapCard,
+                      onTogglePlay: widget.onTogglePlay,
+                      onToggleFullScreen: widget.onToggleFullScreen,
+                      showControls: !widget.locked,
                     ),
                   ),
                 ),
@@ -484,6 +510,9 @@ class _CardFace extends StatelessWidget {
   final FlashcardState state;
   final bool speaking;
   final VoidCallback onSpeaker;
+  final VoidCallback onTogglePlay;
+  final VoidCallback onToggleFullScreen;
+  final bool showControls;
 
   const _CardFace({
     super.key,
@@ -493,6 +522,9 @@ class _CardFace extends StatelessWidget {
     required this.state,
     required this.speaking,
     required this.onSpeaker,
+    required this.onTogglePlay,
+    required this.onToggleFullScreen,
+    this.showControls = true,
   });
 
   @override
@@ -540,6 +572,35 @@ class _CardFace extends StatelessWidget {
                     ),
                   ),
                 ),
+                // 카드 위에서 바로 누르는 재생/일시정지와 최대화 버튼.
+                if (showControls)
+                  Positioned(
+                    top: 12,
+                    right: 12,
+                    child: Row(
+                      children: [
+                        _CardAction(
+                          icon: state.isAutoPlay
+                              ? Icons.pause_rounded
+                              : Icons.play_arrow_rounded,
+                          tooltip: state.isAutoPlay
+                              ? (state.isKor ? '일시정지' : 'Pause')
+                              : (state.isKor ? '재생' : 'Play'),
+                          onTap: onTogglePlay,
+                        ),
+                        const SizedBox(width: 8),
+                        _CardAction(
+                          icon: state.isFullScreen
+                              ? Icons.fullscreen_exit_rounded
+                              : Icons.fullscreen_rounded,
+                          tooltip: state.isFullScreen
+                              ? (state.isKor ? '전체화면 끄기' : 'Exit fullscreen')
+                              : (state.isKor ? '화면 꽉 채우기' : 'Fullscreen'),
+                          onTap: onToggleFullScreen,
+                        ),
+                      ],
+                    ),
+                  ),
               ],
             ),
           ),
@@ -646,6 +707,200 @@ class _ArrowButton extends StatelessWidget {
           border: Border.all(color: BoardColors.line, width: 1.5),
         ),
         child: Icon(icon, size: 22, color: BoardColors.inkSoft),
+      ),
+    );
+  }
+}
+
+/// 카드 위에 얹는 작은 흰 버튼(재생/일시정지, 최대화).
+class _CardAction extends StatelessWidget {
+  final IconData icon;
+  final String tooltip;
+  final VoidCallback onTap;
+
+  const _CardAction({
+    required this.icon,
+    required this.tooltip,
+    required this.onTap,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Tooltip(
+      message: tooltip,
+      child: Semantics(
+        button: true,
+        label: tooltip,
+        child: GestureDetector(
+          onTap: onTap,
+          behavior: HitTestBehavior.opaque,
+          child: Container(
+            width: 44,
+            height: 44,
+            decoration: BoxDecoration(
+              color: Colors.white.withValues(alpha: 0.94),
+              shape: BoxShape.circle,
+              border: Border.all(color: BoardColors.line, width: 1.5),
+              boxShadow: [
+                BoxShadow(
+                  color: BoardColors.ink.withValues(alpha: 0.12),
+                  offset: const Offset(0, 2),
+                ),
+              ],
+            ),
+            child: Icon(icon, size: 24, color: BoardColors.ink),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// 카드 화면 하단 카테고리 바.
+/// 다음 칩이 살짝 걸치게 두고, 오른쪽에 흐림과 화살표를 띄워 더 있다는 걸 알린다.
+class _CategoryBar extends StatefulWidget {
+  final List<FlashcardCategory> core;
+  final bool isKor;
+  final String selectedPath;
+  final ValueChanged<String> onSelect;
+
+  const _CategoryBar({
+    required this.core,
+    required this.isKor,
+    required this.selectedPath,
+    required this.onSelect,
+  });
+
+  @override
+  State<_CategoryBar> createState() => _CategoryBarState();
+}
+
+class _CategoryBarState extends State<_CategoryBar> {
+  final ScrollController _controller = ScrollController();
+  bool _moreRight = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _controller.addListener(_syncHint);
+    WidgetsBinding.instance.addPostFrameCallback((_) => _syncHint());
+  }
+
+  @override
+  void didUpdateWidget(covariant _CategoryBar oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.core.length != widget.core.length) {
+      WidgetsBinding.instance.addPostFrameCallback((_) => _syncHint());
+    }
+  }
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  void _syncHint() {
+    if (!mounted) return;
+    final more = _controller.hasClients &&
+        _controller.position.maxScrollExtent - _controller.position.pixels > 4;
+    if (more != _moreRight) setState(() => _moreRight = more);
+  }
+
+  void _scrollRight() {
+    if (!_controller.hasClients) return;
+    final target = (_controller.position.pixels + 152).clamp(
+      0.0,
+      _controller.position.maxScrollExtent,
+    );
+    _controller.animateTo(
+      target,
+      duration: const Duration(milliseconds: 260),
+      curve: Curves.easeOutCubic,
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return SizedBox(
+      height: 92,
+      child: Stack(
+        children: [
+          ListView.separated(
+            controller: _controller,
+            scrollDirection: Axis.horizontal,
+            padding: const EdgeInsets.only(left: 16, right: 34),
+            itemCount: widget.core.length,
+            separatorBuilder: (_, __) => const SizedBox(width: 4),
+            itemBuilder: (context, i) {
+              final c = widget.core[i];
+              final tint = Color(
+                AppConstants.coreCategoryTints[c.path] ?? 0xFFFFF0DC,
+              );
+              return CategoryChip(
+                label: widget.isKor
+                    ? c.korName
+                    : (AppConstants.englishShortNames[c.path] ?? c.engName),
+                tint: tint,
+                selected: c.path == widget.selectedPath,
+                size: 72,
+                onTap: () => widget.onSelect(c.path),
+                thumbnail: c.items.isEmpty
+                    ? null
+                    : PhotoImage(url: c.items.first.image, fit: BoxFit.cover),
+              );
+            },
+          ),
+          if (_moreRight) ...[
+            Positioned(
+              top: 0,
+              bottom: 0,
+              right: 0,
+              width: 48,
+              child: IgnorePointer(
+                child: DecoratedBox(
+                  decoration: BoxDecoration(
+                    gradient: LinearGradient(
+                      begin: Alignment.centerLeft,
+                      end: Alignment.centerRight,
+                      colors: [
+                        BoardColors.paper.withValues(alpha: 0),
+                        BoardColors.paper.withValues(alpha: 0.92),
+                        BoardColors.paper,
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            ),
+            Positioned(
+              top: 0,
+              bottom: 26,
+              right: 2,
+              child: Center(
+                child: GestureDetector(
+                  key: const ValueKey('category-scroll-hint'),
+                  onTap: _scrollRight,
+                  behavior: HitTestBehavior.opaque,
+                  child: Container(
+                    width: 28,
+                    height: 28,
+                    decoration: BoxDecoration(
+                      color: Colors.white.withValues(alpha: 0.96),
+                      shape: BoxShape.circle,
+                      border: Border.all(color: BoardColors.line, width: 1.5),
+                    ),
+                    child: const Icon(
+                      Icons.chevron_right_rounded,
+                      size: 20,
+                      color: BoardColors.orangeDeep,
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ],
+        ],
       ),
     );
   }

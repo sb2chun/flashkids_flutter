@@ -22,12 +22,15 @@ class QuizScreen extends ConsumerStatefulWidget {
 }
 
 class _QuizScreenState extends ConsumerState<QuizScreen>
-    with SingleTickerProviderStateMixin {
+    with SingleTickerProviderStateMixin, WidgetsBindingObserver {
   static const int _questionCount = 10;
 
   late final AnimationController _shake;
   late final TtsService _tts = ref.read(ttsServiceProvider);
   Timer? _nextTimer;
+
+  /// 앱이 화면 앞에 있는 동안에만 소리를 낸다.
+  bool _foreground = true;
 
   List<QuizQuestion> _questions = const [];
   int _index = 0;
@@ -41,6 +44,7 @@ class _QuizScreenState extends ConsumerState<QuizScreen>
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _shake = AnimationController(
       vsync: this,
       duration: const Duration(milliseconds: 420),
@@ -53,10 +57,27 @@ class _QuizScreenState extends ConsumerState<QuizScreen>
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _nextTimer?.cancel();
     _shake.dispose();
     _tts.stop();
     super.dispose();
+  }
+
+  /// 백그라운드로 내리거나 화면이 꺼지면 읽던 질문을 멈추고,
+  /// 돌아오면 지금 문제를 다시 읽어 준다.
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      if (_foreground) return;
+      _foreground = true;
+      if (!_finished && _questions.isNotEmpty && _selectedOption == null) {
+        _speakPrompt();
+      }
+      return;
+    }
+    _foreground = false;
+    _tts.stop();
   }
 
   FlashcardState get _state => ref.read(flashcardNotifierProvider);
@@ -87,7 +108,7 @@ class _QuizScreenState extends ConsumerState<QuizScreen>
   }
 
   void _speakPrompt() {
-    if (_questions.isEmpty) return;
+    if (!_foreground || _questions.isEmpty) return;
     final item = _questions[_index].answer;
     final language = _state.language;
     try {
@@ -155,6 +176,24 @@ class _QuizScreenState extends ConsumerState<QuizScreen>
     );
   }
 
+  /// 부모 설정에서 보기 수를 바꾸면 지금 풀던 문제부터 바로 바뀐다.
+  /// (정답도 문제 순서도 그대로 두고 보기만 다시 섞는다.)
+  void _applyOptionCount(int count) {
+    if (_questions.isEmpty) return;
+    final categories = ref.read(categoriesProvider).valueOrNull ?? const [];
+    final resized = resizeQuizOptions(
+      questions: _questions,
+      categories: pickCoreCategories(categories),
+      optionCount: count,
+    );
+    setState(() {
+      _questions = resized;
+      _selectedOption = null;
+      _wrongOption = null;
+      _answeredCorrectly = false;
+    });
+  }
+
   @override
   Widget build(BuildContext context) {
     final state = ref.watch(flashcardNotifierProvider);
@@ -165,6 +204,12 @@ class _QuizScreenState extends ConsumerState<QuizScreen>
       final data = next.valueOrNull;
       if (data == null) return;
       if (!_built) _start(data);
+    });
+
+    ref.listen<FlashcardState>(flashcardNotifierProvider, (previous, next) {
+      if (previous?.quizOptionCount != next.quizOptionCount) {
+        _applyOptionCount(next.quizOptionCount);
+      }
     });
 
     return Scaffold(
@@ -775,7 +820,7 @@ class _QuizSettingsSheet extends ConsumerWidget {
             ),
             const SizedBox(height: 10),
             Text(
-              isKor ? '바꾼 설정은 다음 문제부터 적용돼요' : 'Applies from the next round',
+              isKor ? '바꾼 설정이 지금 문제부터 바로 적용돼요' : 'Applies right away',
               style:
                   const TextStyle(fontSize: 11.5, color: BoardColors.inkFaint),
             ),
