@@ -1,6 +1,6 @@
 name: flash_kids  # 패키지명
 description: "FlashKids - 아이와 함께하는 스마트 플래시카드 학습앱. Smart flashcard app for kids to learn Korean and English."
-version: 1.1.0+2
+version: 1.1.0+5
 
 environment:
   sdk: '>=3.0.0 <4.0.0'
