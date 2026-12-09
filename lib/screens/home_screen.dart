@@ -2,14 +2,11 @@ import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
-import '../constants/app_constants.dart';
-import '../models/flashcard_model.dart';
 import '../providers/flashcard_provider.dart';
 import '../theme/board_theme.dart';
 import '../widgets/board_widgets.dart';
-import '../widgets/photo_image.dart';
 
-/// 홈: 곰돌이 인사 + 한글/ENG 토글 + 부모 메뉴, 성장 단계 3대 메뉴, 핵심 8개 카테고리 칩.
+/// 홈: 곰돌이 인사 + 한글/ENG 토글 + 부모 메뉴, 성장 단계 3대 메뉴.
 class HomeScreen extends ConsumerStatefulWidget {
   const HomeScreen({super.key});
 
@@ -39,21 +36,11 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
     super.dispose();
   }
 
-  void _openCategory(FlashcardCategory category) {
-    final categories = ref.read(categoriesProvider).valueOrNull ?? const [];
-    ref
-        .read(flashcardNotifierProvider.notifier)
-        .selectCategory(category.path, categories);
-    context.push('/flashcards');
-  }
-
   @override
   Widget build(BuildContext context) {
     final state = ref.watch(flashcardNotifierProvider);
     final notifier = ref.read(flashcardNotifierProvider.notifier);
     final isKor = state.isKor;
-    final categoriesAsync = ref.watch(categoriesProvider);
-    final core = ref.watch(coreCategoriesProvider);
 
     return Scaffold(
       body: PaperBackdrop(
@@ -128,42 +115,6 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
                 ),
               ),
               const SizedBox(height: 26),
-              Row(
-                children: [
-                  Text(isKor ? '그림 카드' : 'Picture Cards', style: BoardText.h2),
-                  const SizedBox(width: 8),
-                  Container(
-                    padding:
-                        const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
-                    decoration: BoxDecoration(
-                      color: BoardColors.apricot,
-                      borderRadius: BorderRadius.circular(999),
-                    ),
-                    child: const Text(
-                      '8',
-                      style: TextStyle(
-                        fontSize: 12,
-                        color: BoardColors.orangeDeep,
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 2),
-              Text(
-                isKor ? '좋아하는 것부터 골라 볼까요?' : 'Start with a favourite',
-                style: BoardText.caption,
-              ),
-              const SizedBox(height: 12),
-              SizedBox(
-                height: 96,
-                child: categoriesAsync.when(
-                  loading: () => _chips(core, isKor, state.categoryPath),
-                  error: (_, __) => _chips(core, isKor, state.categoryPath),
-                  data: (_) => _chips(core, isKor, state.categoryPath),
-                ),
-              ),
-              const SizedBox(height: 16),
               _TipCard(isKor: isKor),
               const SizedBox(height: 12),
               _ParentHint(isKor: isKor),
@@ -171,40 +122,6 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
           ),
         ),
       ),
-    );
-  }
-
-  Widget _chips(
-    List<FlashcardCategory> core,
-    bool isKor,
-    String selectedPath,
-  ) {
-    return ListView.separated(
-      scrollDirection: Axis.horizontal,
-      padding: const EdgeInsets.symmetric(horizontal: 2),
-      itemCount: core.length,
-      separatorBuilder: (_, __) => const SizedBox(width: 6),
-      itemBuilder: (context, index) {
-        final category = core[index];
-        final tint = Color(
-          AppConstants.coreCategoryTints[category.path] ?? 0xFFFFF0DC,
-        );
-        return CategoryChip(
-          label: isKor
-              ? category.korName
-              : (AppConstants.englishShortNames[category.path] ??
-                  category.engName),
-          tint: tint,
-          selected: category.path == selectedPath,
-          onTap: () => _openCategory(category),
-          thumbnail: category.items.isEmpty
-              ? null
-              : PhotoImage(
-                  url: category.items.first.image,
-                  fit: BoxFit.cover,
-                ),
-        );
-      },
     );
   }
 }

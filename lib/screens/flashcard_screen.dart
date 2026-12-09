@@ -456,8 +456,6 @@ class _CardAreaState extends State<_CardArea> {
                       index: widget.index,
                       total: widget.total,
                       state: widget.state,
-                      speaking: widget.speaking,
-                      onSpeaker: widget.onTapCard,
                       onTogglePlay: widget.onTogglePlay,
                       onToggleFullScreen: widget.onToggleFullScreen,
                       showControls: !widget.locked,
@@ -508,8 +506,6 @@ class _CardFace extends StatelessWidget {
   final int index;
   final int total;
   final FlashcardState state;
-  final bool speaking;
-  final VoidCallback onSpeaker;
   final VoidCallback onTogglePlay;
   final VoidCallback onToggleFullScreen;
   final bool showControls;
@@ -520,8 +516,6 @@ class _CardFace extends StatelessWidget {
     required this.index,
     required this.total,
     required this.state,
-    required this.speaking,
-    required this.onSpeaker,
     required this.onTogglePlay,
     required this.onToggleFullScreen,
     this.showControls = true,
@@ -615,35 +609,25 @@ class _CardFace extends StatelessWidget {
                   child: Column(
                     mainAxisAlignment: MainAxisAlignment.center,
                     children: [
+                      // 단어만 가운데에 깔끔하게. 발음은 카드(사진)를 눌러 들려준다.
                       Expanded(
-                        child: Row(
-                          mainAxisAlignment: MainAxisAlignment.center,
-                          children: [
-                            Flexible(
-                              child: AnimatedOpacity(
-                                duration: const Duration(milliseconds: 200),
-                                opacity: state.hideWord ? 0 : 1,
-                                child: FittedBox(
-                                  fit: BoxFit.scaleDown,
-                                  child: Text(
-                                    word,
-                                    maxLines: 1,
-                                    style: TextStyle(
-                                      fontSize: wordSize,
-                                      height: 1.1,
-                                      color: BoardColors.ink,
-                                    ),
-                                  ),
+                        child: Center(
+                          child: AnimatedOpacity(
+                            duration: const Duration(milliseconds: 200),
+                            opacity: state.hideWord ? 0 : 1,
+                            child: FittedBox(
+                              fit: BoxFit.scaleDown,
+                              child: Text(
+                                word,
+                                maxLines: 1,
+                                style: TextStyle(
+                                  fontSize: wordSize,
+                                  height: 1.1,
+                                  color: BoardColors.ink,
                                 ),
                               ),
                             ),
-                            const SizedBox(width: 12),
-                            SpeakerButton(
-                              size: 46,
-                              busy: speaking,
-                              onTap: onSpeaker,
-                            ),
-                          ],
+                          ),
                         ),
                       ),
                       const SizedBox(height: 6),

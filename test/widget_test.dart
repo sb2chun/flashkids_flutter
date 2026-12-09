@@ -154,7 +154,7 @@ void main() {
     });
   });
 
-  testWidgets('홈에 성장 단계 3대 메뉴와 핵심 카테고리가 보인다', (tester) async {
+  testWidgets('홈에 성장 단계 3대 메뉴가 보이고 하단 그림 카드 칩은 없다', (tester) async {
     setSurface(tester);
     await tester.pumpWidget(_wrap(const HomeScreen()));
     await tester.pump(const Duration(milliseconds: 600));
@@ -162,7 +162,8 @@ void main() {
     expect(find.text('초점 카드'), findsOneWidget);
     expect(find.text('사물 카드'), findsOneWidget);
     expect(find.text('그림 찾기'), findsOneWidget);
-    expect(find.text('동물'), findsWidgets);
+    // 위 '사물 카드'와 중복되던 하단 그림 카드 칩 줄은 제거되었다.
+    expect(find.byType(CategoryChip), findsNothing);
     expect(find.text('FlashKids'), findsWidgets);
 
     await tester.tap(find.text('ENG'));
